@@ -1,10 +1,10 @@
-import React, { useMemo, useState } from 'react'
+import React, { useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Users, UserPlus, Repeat, Wallet, Download, Plus, Star, Briefcase, Tag } from 'lucide-react'
+import { Users, UserPlus, Repeat, Wallet, Download, Upload, Plus, Star, Briefcase, Tag } from 'lucide-react'
 import { useDB } from '@/store/db'
 import { useAdminUser } from '@/store/session'
 import { Avatar, Badge, DataTable, Drawer, EmptyState, Field, Input, PageHeader, SearchInput, Select, StatCard, Textarea, toast, type Column } from '@/components/ui'
-import { ago, downloadFile, fmtDate, money, toCSV, cx } from '@/lib/utils'
+import { ago, downloadFile, fmtDate, money, toCSV, parseCSV, cx, round2 } from '@/lib/utils'
 import type { Customer } from '@/lib/types'
 
 type SortKey = 'recent' | 'spent' | 'visits' | 'name' | 'points'
@@ -89,6 +89,36 @@ export default function Customers() {
     return list
   }, [customers, q, tag, sort])
 
+  const fileRef = useRef<HTMLInputElement>(null)
+  // Columns (header names, any order, case-insensitive): name, phone, email, notes, address, birthday,
+  // tags (separated by |), loyaltyPoints, storeCredit. Existing customers are matched by phone, then email.
+  const importCSV = async (file: File) => {
+    const text = await file.text()
+    const rows = parseCSV(text)
+    if (!rows.length) { toast.error('The CSV file is empty or has no header row'); return }
+    let created = 0, updated = 0, skipped = 0
+    const get = (r: Record<string, string>, ...keys: string[]) => { for (const k of keys) { const hit = Object.keys(r).find((h) => h.trim().toLowerCase().replace(/[\s_-]/g, '') === k); if (hit && r[hit] !== undefined) return r[hit]!.trim() } return '' }
+    for (const r of rows) {
+      const name = get(r, 'name', 'customer', 'fullname') || [get(r, 'firstname'), get(r, 'lastname')].filter(Boolean).join(' ')
+      if (!name) { skipped++; continue }
+      const phone = get(r, 'phone', 'mobile', 'telephone')
+      const email = get(r, 'email').toLowerCase()
+      const list = useDB.getState().db.customers
+      const existing = list.find((c) => (phone && c.phone.replace(/\D/g, '') === phone.replace(/\D/g, '')) || (email && (c.email ?? '').toLowerCase() === email))
+      const patch: Partial<Customer> = { name }
+      if (phone) patch.phone = phone
+      if (email) patch.email = email
+      const notes = get(r, 'notes', 'note'); if (notes) patch.notes = notes
+      const address = get(r, 'address'); if (address) patch.address = address
+      const birthday = get(r, 'birthday', 'birthdate', 'dob'); if (birthday) patch.birthday = birthday
+      const tags = get(r, 'tags', 'tag'); if (tags) patch.tags = tags.split(/[|;,]/).map((t) => t.trim().toLowerCase()).filter(Boolean)
+      const pts = get(r, 'loyaltypoints', 'points'); if (pts !== '') patch.loyaltyPoints = Math.max(0, Math.round(Number(pts) || 0))
+      const credit = get(r, 'storecredit', 'credit', 'balance'); if (credit !== '') patch.storeCredit = round2(Number(credit) || 0)
+      if (existing) { upsertCustomer({ ...patch, id: existing.id }, admin.id); updated++ } else { upsertCustomer(patch, admin.id); created++ }
+    }
+    toast.success(`Imported customers: ${created} new, ${updated} updated${skipped ? `, ${skipped} skipped (no name)` : ''}`)
+  }
+
   const exportCSV = () => {
     downloadFile(`customers-${new Date().toISOString().slice(0, 10)}.csv`, toCSV(rows.map((c) => ({
       id: c.id, name: c.name, phone: c.phone, email: c.email ?? '', tags: c.tags.join('|'), visits: c.visits, totalSpent: c.totalSpent, loyaltyPoints: c.loyaltyPoints, storeCredit: c.storeCredit, lastVisit: c.lastVisitAt ?? '', createdAt: c.createdAt, address: c.address ?? '', birthday: c.birthday ?? '',
@@ -128,6 +158,8 @@ export default function Customers() {
   return (
     <div>
       <PageHeader title="Customers" subtitle={`${customers.length} customers · CRM, loyalty and store credit`} actions={<>
+        <input ref={fileRef} type="file" accept=".csv,text/csv" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) void importCSV(f); e.target.value = '' }} />
+        <button className="btn-secondary" onClick={() => fileRef.current?.click()}><Upload size={15} /> Import CSV</button>
         <button className="btn-secondary" onClick={exportCSV}><Download size={15} /> Export CSV</button>
         <button className="btn-primary" onClick={() => { setForm(emptyCustomerForm()); setDrawer(true) }}><Plus size={15} /> New customer</button>
       </>} />

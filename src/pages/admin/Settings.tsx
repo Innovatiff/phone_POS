@@ -1,10 +1,14 @@
 import React, { useMemo, useRef, useState } from 'react'
-import { Store, Percent, Receipt as ReceiptIcon, Star, Monitor, Database, Save, RotateCcw, Download, Upload, Trash2, Plus, X, AlertTriangle, ExternalLink, Info } from 'lucide-react'
+import { Store, Percent, Receipt as ReceiptIcon, Star, Monitor, Database, Save, RotateCcw, Download, Upload, Trash2, Plus, X, AlertTriangle, ExternalLink, Info, Cloud, CloudOff, LogOut, Sparkles } from 'lucide-react'
 import { useDB } from '@/store/db'
-import { useAdminUser } from '@/store/session'
-import { Card, Field, Input, KV, PageHeader, Select, Tabs, Textarea, Toggle, confirm, toast } from '@/components/ui'
+import { useAdminUser, useSession } from '@/store/session'
+import { useCloud } from '@/store/cloud'
+import { firebaseConfig, STORE_ID } from '@/lib/firebase'
+import { useNavigate } from 'react-router-dom'
+import { Badge, Card, Field, Input, KV, Modal, PageHeader, Select, Tabs, Textarea, Toggle, confirm, toast } from '@/components/ui'
 import { cx, downloadFile, fmtDateTime, money, round2 } from '@/lib/utils'
 import type { Database as DBType, Settings as SettingsType } from '@/lib/types'
+import { CURRENCIES } from '@/lib/currencies'
 
 type Tab = 'store' | 'tax' | 'receipt' | 'loyalty' | 'display' | 'data'
 type Draft = SettingsType
@@ -15,7 +19,6 @@ const TAB_KEYS: Record<Exclude<Tab, 'data'>, Array<keyof SettingsType>> = {
   loyalty: ['loyaltyPointsPerCurrency', 'loyaltyPointValue'],
   display: ['displayIdleMessages', 'displayShowPromotions', 'displayAccent'],
 }
-const CURRENCIES: Array<[string, string, string]> = [['USD', '$', 'en-US'], ['EUR', '€', 'de-DE'], ['GBP', '£', 'en-GB'], ['CAD', 'CA$', 'en-CA'], ['AUD', 'A$', 'en-AU'], ['INR', '₹', 'en-IN'], ['NGN', '₦', 'en-NG'], ['KES', 'KSh', 'en-KE'], ['ZAR', 'R', 'en-ZA'], ['AED', 'د.إ', 'ar-AE'], ['JPY', '¥', 'ja-JP'], ['MXN', 'MX$', 'es-MX'], ['BRL', 'R$', 'pt-BR'], ['PHP', '₱', 'en-PH']]
 
 export default function Settings() {
   const admin = useAdminUser()!
@@ -24,7 +27,14 @@ export default function Settings() {
   const resetDemo = useDB((s) => s.resetDemo)
   const importDatabase = useDB((s) => s.importDatabase)
   const exportDatabase = useDB((s) => s.exportDatabase)
+  const startFresh = useDB((s) => s.startFresh)
+  const logoutAdmin = useSession((s) => s.logoutAdmin)
+  const cloud = useCloud()
+  const navigate = useNavigate()
   const settings = db.settings
+  const demo = db.demo !== false
+  const [freshOpen, setFreshOpen] = useState(false)
+  const [freshText, setFreshText] = useState('')
 
   const [tab, setTab] = useState<Tab>('store')
   const [draft, setDraft] = useState<Draft>({ ...settings, displayIdleMessages: [...settings.displayIdleMessages] })
@@ -65,7 +75,7 @@ export default function Settings() {
     try {
       const text = await file.text()
       const parsed = JSON.parse(text) as DBType
-      if (!parsed || !Array.isArray(parsed.products) || !parsed.settings) { toast.error('That file is not a valid Phone man backup'); return }
+      if (!parsed || !Array.isArray(parsed.products) || !parsed.settings) { toast.error('That file is not a valid POS backup'); return }
       if (!(await confirm('Import database?', <>This replaces <b>all current data</b> ({db.transactions.length} transactions, {db.products.length} products…) with the contents of <b>{file.name}</b> ({parsed.transactions?.length ?? 0} transactions, {parsed.products.length} products). This cannot be undone — export a backup first.</>, { danger: true, confirmLabel: 'Replace data' }))) return
       const ok = importDatabase(parsed)
       if (ok) { toast.success('Database imported'); setDraft({ ...parsed.settings, displayIdleMessages: [...parsed.settings.displayIdleMessages] }) } else toast.error('Import failed')
@@ -78,6 +88,19 @@ export default function Settings() {
     const fresh = useDB.getState().db.settings
     setDraft({ ...fresh, displayIdleMessages: [...fresh.displayIdleMessages] })
     toast.success('Demo data reset')
+  }
+
+  const doStartFresh = () => {
+    if (freshText.trim() !== settings.storeName.trim()) { toast.error('Type the store name exactly to confirm'); return }
+    setFreshOpen(false)
+    logoutAdmin()
+    startFresh()
+    toast.success('All data erased. Set up the store again.')
+    navigate('/setup', { replace: true })
+  }
+  const disconnectDevice = async () => {
+    if (!(await confirm('Disconnect this device?', 'This device will stop syncing with the store database and return to the connection screen. Data in the cloud is not affected.', { confirmLabel: 'Disconnect' }))) return
+    await cloud.signOutDevice()
   }
 
   // ── Receipt preview data ──
@@ -283,18 +306,38 @@ export default function Settings() {
 
       {tab === 'data' && (
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-          <Card title="Database" subtitle="Everything lives in this browser's local storage and syncs across open tabs">
+          <Card title="Database" subtitle={cloud.enabled ? 'Live store data in Google Firebase, shared by every connected device' : "Everything lives in this browser's local storage and syncs across open tabs"}>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
               {counts.map(([k, v]) => <div key={k} className="rounded-lg bg-slate-50 p-3"><div className="text-lg font-bold text-slate-900 leading-none">{v.toLocaleString()}</div><div className="text-[11px] text-slate-400 mt-1">{k}</div></div>)}
             </div>
             <div className="mt-4">
               <KV label="Schema version" value={db.version} />
-              <KV label="Demo seeded" value={fmtDateTime(db.seededAt)} />
-              <KV label="Storage used" value={`${(exportDatabase().length / 1024).toFixed(0)} KB`} />
+              <KV label={demo ? 'Demo seeded' : 'Store created'} value={fmtDateTime(db.seededAt)} />
+              <KV label="Data size" value={`${(exportDatabase().length / 1024).toFixed(0)} KB`} />
+              <KV label="Mode" value={cloud.enabled ? <Badge tone="green" dot>Cloud · multi-device</Badge> : demo ? <Badge tone="amber" dot>Demo · this browser only</Badge> : <Badge tone="slate" dot>Local · this browser only</Badge>} />
               <KV label="Next receipt number" value={`${settings.numberPrefix}-${String(settings.nextTransactionNumber).padStart(6, '0')}`} />
             </div>
           </Card>
           <div className="flex flex-col gap-4">
+            {cloud.enabled && (
+              <Card title="Cloud connection" subtitle="Every device signs in once with the store account and then stays in sync">
+                <div className="flex items-start gap-3">
+                  <div className={cx('w-9 h-9 rounded-lg flex items-center justify-center shrink-0', cloud.error ? 'bg-red-50 text-red-600' : cloud.online ? 'bg-emerald-50 text-emerald-600' : 'bg-amber-50 text-amber-600')}>{cloud.online && !cloud.error ? <Cloud size={17} /> : <CloudOff size={17} />}</div>
+                  <div className="flex-1 min-w-0">
+                    <div className="text-sm font-semibold text-slate-800">{cloud.error ? 'Sync problem' : cloud.online ? 'Connected' : 'Offline — changes are saved on this device and uploaded when the connection returns'}</div>
+                    {cloud.error && <div className="text-xs text-red-600 mt-0.5">{cloud.error}</div>}
+                    <div className="mt-2">
+                      <KV label="Firebase project" value={<span className="font-mono text-xs">{firebaseConfig.projectId}</span>} />
+                      <KV label="Store id" value={<span className="font-mono text-xs">{STORE_ID}</span>} />
+                      <KV label="Device account" value={cloud.user?.email ?? '—'} />
+                      <KV label="Pending uploads" value={cloud.pendingWrites} />
+                      <KV label="Last confirmed sync" value={cloud.lastSyncAt ? fmtDateTime(cloud.lastSyncAt) : 'Not yet this session'} />
+                    </div>
+                  </div>
+                  <button className="btn-secondary !py-1.5 text-xs" onClick={() => void disconnectDevice()}><LogOut size={13} /> Disconnect</button>
+                </div>
+              </Card>
+            )}
             <Card title="Backup & restore">
               <div className="flex flex-col gap-3">
                 <div className="flex items-start gap-3 rounded-lg border border-slate-200 p-3">
@@ -311,12 +354,26 @@ export default function Settings() {
               </div>
             </Card>
             <Card title="Danger zone" className="border-red-100">
-              <div className="flex items-start gap-3">
-                <div className="w-9 h-9 rounded-lg bg-red-50 text-red-600 flex items-center justify-center shrink-0"><Trash2 size={17} /></div>
-                <div className="flex-1"><div className="text-sm font-semibold text-slate-800">Reset demo data</div><div className="text-xs text-slate-500">Wipe everything and re-seed 120 days of realistic demo activity. Useful before a client walkthrough.</div></div>
-                <button className="btn-danger !py-1.5 text-xs" onClick={doReset}>Reset</button>
+              <div className="flex flex-col gap-3">
+                <div className="flex items-start gap-3">
+                  <div className="w-9 h-9 rounded-lg bg-red-50 text-red-600 flex items-center justify-center shrink-0"><Trash2 size={17} /></div>
+                  <div className="flex-1"><div className="text-sm font-semibold text-slate-800">Start fresh</div><div className="text-xs text-slate-500">Erase every product, customer, sale, shift, staff account and setting{cloud.enabled ? ' on every connected device' : ''}, then run the setup wizard again. Export a backup first.</div></div>
+                  <button className="btn-danger !py-1.5 text-xs" onClick={() => { setFreshText(''); setFreshOpen(true) }}>Erase all</button>
+                </div>
+                {!cloud.enabled && (
+                  <div className="flex items-start gap-3 border-t border-slate-100 pt-3">
+                    <div className="w-9 h-9 rounded-lg bg-amber-50 text-amber-600 flex items-center justify-center shrink-0"><Sparkles size={17} /></div>
+                    <div className="flex-1"><div className="text-sm font-semibold text-slate-800">{demo ? 'Reset demo data' : 'Load demo data'}</div><div className="text-xs text-slate-500">Replace everything with 120 days of realistic sample activity. For walkthroughs only, never for a live store.</div></div>
+                    <button className="btn-secondary !py-1.5 text-xs" onClick={doReset}>{demo ? 'Reset' : 'Load demo'}</button>
+                  </div>
+                )}
               </div>
             </Card>
+            <Modal open={freshOpen} onClose={() => setFreshOpen(false)} title="Erase all data and start fresh?" size="sm"
+              footer={<><button className="btn-secondary" onClick={() => setFreshOpen(false)}>Cancel</button><button className="btn-danger" disabled={freshText.trim() !== settings.storeName.trim()} onClick={doStartFresh}><Trash2 size={14} /> Erase everything</button></>}>
+              <p className="text-sm text-slate-600">This permanently deletes <b>{db.transactions.length.toLocaleString()} transactions</b>, <b>{db.products.length} products</b>, <b>{db.customers.length} customers</b>, all staff accounts and settings{cloud.enabled ? ' from the cloud database and every device' : ''}. It cannot be undone.</p>
+              <Field label={`Type "${settings.storeName}" to confirm`} className="mt-4"><Input value={freshText} onChange={(e) => setFreshText(e.target.value)} autoFocus /></Field>
+            </Modal>
           </div>
         </div>
       )}

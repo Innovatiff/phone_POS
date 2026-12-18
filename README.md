@@ -37,14 +37,16 @@ The repo contains `netlify.toml` and `public/_redirects`, so all you need is:
 2. In Netlify choose **Add new site → Import an existing project** and pick the repo.
 3. Build command `npm run build`, publish directory `dist` (already set in `netlify.toml`).
 
-## How data works
+## Two modes: demo and live
 
-There is no backend. The whole database (catalog, customers, 120 days of transactions, shifts, stock movements, audit log…) is generated on first load and stored in the browser's `localStorage`. It syncs between tabs of the same browser using `BroadcastChannel`.
+| Mode | Trigger | Data |
+| --- | --- | --- |
+| **Demo** (this public site) | No `VITE_FIREBASE_*` variables | Generated sample data in the browser's `localStorage`, synced between tabs with `BroadcastChannel`. Reset or import/export under Admin → Settings → Data. |
+| **Live store** | `VITE_FIREBASE_*` variables set at build time (see `.env.example`) | Google Firebase / Firestore. Every device signs in once with the store account, then all registers, admin consoles and customer displays share the same data in real time, with offline queueing. A brand-new database opens the **setup wizard** (`/setup`) to create the store, tax settings, registers and the owner account. |
 
-- **Reset demo data**: Admin → Settings → Data → Reset.
-- **Export / import**: Admin → Settings → Data. The export is a single JSON file you can re-import on another machine.
+Deploying a live store is a one-time, 45-minute process described step by step in **[docs/GO-LIVE-GUIDE.md](docs/GO-LIVE-GUIDE.md)**: create the Firebase project, enable Email/Password auth, paste `firestore.rules`, add the variables to a separate Netlify site, run the wizard, import the catalog, connect the devices.
 
-Because data is per browser, two different computers will not see each other's sales. Wiring the same store to a hosted database (Supabase, Firebase, or a small API) is the next step to make it multi-device.
+Data layout in Firestore: `stores/{storeId}/{collection}/{id}` for every record (products, customers, transactions, shifts, stock movements, activity log, …) and `stores/{storeId}/meta/settings` for the store settings. The client can export the whole database as JSON at any time.
 
 ## Tech
 

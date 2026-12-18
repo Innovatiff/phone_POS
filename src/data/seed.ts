@@ -508,6 +508,7 @@ export function buildSeed(): Database {
 
   return {
     version: DB_VERSION,
+    demo: true,
     seededAt: iso(now),
     users, categories, brands, suppliers, products, customers, registers, shifts, transactions, stockMovements, activity,
     promotions, purchaseOrders, repairs, alerts, settings,

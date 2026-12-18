@@ -3,3 +3,8 @@ dist
 .DS_Store
 *.local
 *.tsbuildinfo
+
+# local environment files (contain Firebase keys)
+.env
+.env.local
+.env.*.local

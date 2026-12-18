@@ -6,10 +6,15 @@ import type {
   Alert, AlertType, Settings, DisplayPhase, ID, POStatus,
 } from '@/lib/types'
 import { buildSeed, DB_VERSION } from '@/data/seed'
+import { buildBlank, makeRegisters } from '@/data/blank'
+import { isCloud, STORE_ID, firebaseConfig } from '@/lib/firebase'
+import { keyOf, pushDatabase, startCloud, SORTERS_FOR_APPLY, type Item, type RemoteChange } from './cloud'
 import { calcCart, toTransactionLines } from '@/lib/pos'
 import { configureCurrency, nowISO, pad, round2, uid } from '@/lib/utils'
 
-const STORAGE_KEY = 'phoneman.pos.db'
+// In cloud mode the browser copy is only a fast-start cache of the Firestore data, kept under its own key
+// so it never mixes with demo data from the same browser.
+const STORAGE_KEY = isCloud ? `phoneman.pos.db.cloud.${firebaseConfig.projectId}.${STORE_ID}` : 'phoneman.pos.db'
 const CHANNEL = 'phoneman-pos-sync'
 const TAB_ID = uid('tab')
 
@@ -24,13 +29,17 @@ function load(): Database {
   } catch {
     /* ignore */
   }
-  const db = buildSeed()
+  // A real store never starts with generated demo data: in cloud mode it starts empty and fills
+  // from Firestore (or shows the setup wizard when the store is brand new).
+  const db = isCloud ? buildBlank() : buildSeed()
   try { localStorage.setItem(STORAGE_KEY, JSON.stringify(db)) } catch { /* ignore */ }
   return db
 }
 
+// Cross-tab sync through a BroadcastChannel is only needed in local mode; in cloud mode every tab
+// listens to Firestore, whose shared offline cache propagates changes between tabs.
 let channel: BroadcastChannel | null = null
-try { channel = new BroadcastChannel(CHANNEL) } catch { channel = null }
+try { channel = isCloud ? null : new BroadcastChannel(CHANNEL) } catch { channel = null }
 
 let saveTimer: number | null = null
 function persist(db: Database) {
@@ -41,6 +50,7 @@ function persist(db: Database) {
       // Send the snapshot itself: localStorage writes propagate to other tabs asynchronously in
       // Chromium, so a receiver that re-reads storage on message could still see the previous value.
       channel?.postMessage({ type: 'db', from: TAB_ID, db })
+      if (isCloud) pushDatabase(db)
     } catch (e) {
       console.error('persist failed', e)
     }
@@ -65,6 +75,23 @@ export interface RefundInput {
   lines: Array<{ lineId: ID; qty: number; restock: boolean }>
   method: Payment['method']
   reason: string
+}
+
+export interface SetupInput {
+  storeName: string
+  tagline?: string
+  address?: string
+  phone?: string
+  email?: string
+  currency: string
+  currencySymbol: string
+  locale: string
+  taxName: string
+  taxRate: number
+  taxInclusive: boolean
+  numberPrefix: string
+  registers: number
+  owner: { name: string; email: string; password: string; pin: string; phone?: string }
 }
 
 interface DBState {
@@ -136,6 +163,10 @@ interface DBState {
   dismissAlert: (id: ID) => void
   // settings & data
   updateSettings: (patch: Partial<Settings>, userId: ID) => void
+  /** First-run wizard: creates the owner account, store settings and registers on an empty database. */
+  setupStore: (input: SetupInput) => User
+  /** Erase everything (locally and in the cloud) and return to the setup wizard. */
+  startFresh: () => void
   resetDemo: () => void
   importDatabase: (db: Database) => boolean
   exportDatabase: () => string
@@ -179,6 +210,16 @@ export const useDB = create<DBState>((set, get) => {
     p.updatedAt = nowISO()
     db.stockMovements.push({ id: uid('sm'), productId, type, qty, before, after: p.stock, reason, refId, userId, createdAt: nowISO(), serial })
     checkStockAlerts(db, p)
+  }
+  // Receipt numbers come from a shared counter; when several registers sell at the same moment the
+  // counter from another device can arrive late, so skip any number already used.
+  const nextTxNumber = (db: Database): string => {
+    const used = new Set(db.transactions.map((t) => t.number))
+    let n = db.settings.nextTransactionNumber
+    let num = `${db.settings.numberPrefix}-${pad(n)}`
+    while (used.has(num)) { n += 1; num = `${db.settings.numberPrefix}-${pad(n)}` }
+    db.settings.nextTransactionNumber = n + 1
+    return num
   }
   const ensureActiveCart = (db: Database, registerId: ID, userId: ID): Cart => {
     let cart = db.carts.find((c) => c.registerId === registerId && !c.heldAt)
@@ -233,7 +274,7 @@ export const useDB = create<DBState>((set, get) => {
           const id = p.id ?? uid('p')
           const np: Product = {
             id, sku: p.sku || `SKU-${pad(db.products.length + 1000, 4)}`, barcode: p.barcode || String(Date.now()).slice(-13), name: p.name || 'New product',
-            brandId: p.brandId || db.brands[0]!.id, categoryId: p.categoryId || db.categories[0]!.id, supplierId: p.supplierId, description: p.description,
+            brandId: p.brandId || db.brands[0]?.id || '', categoryId: p.categoryId || db.categories[0]?.id || '', supplierId: p.supplierId, description: p.description,
             price: p.price ?? 0, cost: p.cost ?? 0, taxable: p.taxable ?? true, stock: 0, lowStockThreshold: p.lowStockThreshold ?? db.settings.lowStockDefault,
             trackSerial: p.trackSerial ?? false, serials: p.serials ?? [], attrs: p.attrs ?? {}, emoji: p.emoji || '📦', image: p.image, active: p.active ?? true,
             tags: p.tags ?? [], createdAt: nowISO(), updatedAt: nowISO(), soldCount: 0,
@@ -563,7 +604,7 @@ export const useDB = create<DBState>((set, get) => {
         const tendered = input.payments.reduce((a, p) => a + (p.tendered ?? p.amount), 0)
         const change = round2(Math.max(0, tendered - due))
         const lines = toTransactionLines(cart, totals, db.products)
-        const number = `${db.settings.numberPrefix}-${pad(db.settings.nextTransactionNumber++)}`
+        const number = nextTxNumber(db)
         const loyaltyEarned = customer ? Math.floor(due * db.settings.loyaltyPointsPerCurrency) : 0
         const tx: Transaction = {
           id: uid('tx'), number, type: 'sale', status: 'completed', registerId: input.registerId, shiftId: shift.id, userId: input.userId, customerId: cart.customerId,
@@ -636,7 +677,7 @@ export const useDB = create<DBState>((set, get) => {
         }).filter((x) => x.qty > 0)
         if (!lines.length) { res = { ok: false, message: 'Nothing to refund' }; return }
         const total = -round2(lines.reduce((a, x) => a + x.per * x.qty, 0))
-        const number = `${db.settings.numberPrefix}-${pad(db.settings.nextTransactionNumber++)}`
+        const number = nextTxNumber(db)
         const tx: Transaction = {
           id: uid('tx'), number, type: 'refund', status: 'completed', registerId: input.registerId, shiftId: shift?.id, userId: input.userId, customerId: orig.customerId,
           lines: lines.map((x) => ({ ...x.ol, id: uid('ln'), qty: -x.qty, lineTotal: -round2(x.per * x.qty), taxAmount: -round2(x.perTax * x.qty), discountAmount: -round2(x.perDisc * x.qty), refundedQty: 0 })),
@@ -732,7 +773,7 @@ export const useDB = create<DBState>((set, get) => {
         const ex = po.id ? db.purchaseOrders.find((x) => x.id === po.id) : undefined
         if (ex) { Object.assign(ex, po); result = ex }
         else {
-          const n: PurchaseOrder = { id: uid('po'), number: `PO-${pad(db.settings.nextPONumber++, 4)}`, supplierId: po.supplierId || db.suppliers[0]!.id, lines: po.lines ?? [], status: po.status || 'draft', createdAt: nowISO(), expectedAt: po.expectedAt, userId, notes: po.notes }
+          const n: PurchaseOrder = { id: uid('po'), number: `PO-${pad(db.settings.nextPONumber++, 4)}`, supplierId: po.supplierId || db.suppliers[0]?.id || '', lines: po.lines ?? [], status: po.status || 'draft', createdAt: nowISO(), expectedAt: po.expectedAt, userId, notes: po.notes }
           db.purchaseOrders.push(n)
           result = n
         }
@@ -825,6 +866,41 @@ export const useDB = create<DBState>((set, get) => {
       const s = get().db.settings
       configureCurrency(s.locale, s.currency)
     },
+    setupStore: (input) => {
+      let result!: User
+      mutate((db) => {
+        const now = nowISO()
+        const owner: User = {
+          id: uid('u'), name: input.owner.name.trim(), role: 'admin', email: input.owner.email.trim().toLowerCase(), pin: input.owner.pin,
+          password: input.owner.password, color: '#2563eb', active: true,
+          permissions: ['sell', 'refund', 'discount', 'price_override', 'void', 'cash_drawer', 'reports', 'catalog', 'inventory', 'customers', 'staff', 'settings'],
+          createdAt: now, phone: input.owner.phone?.trim() || undefined,
+        }
+        db.users.push(owner)
+        Object.assign(db.settings, {
+          storeName: input.storeName.trim(), tagline: input.tagline?.trim() ?? db.settings.tagline, address: input.address?.trim() ?? '', phone: input.phone?.trim() ?? '', email: input.email?.trim() ?? '',
+          currency: input.currency, currencySymbol: input.currencySymbol, locale: input.locale, taxName: input.taxName.trim() || 'Tax', taxRate: input.taxRate, taxInclusive: input.taxInclusive,
+          numberPrefix: input.numberPrefix.trim().toUpperCase() || 'INV',
+          receiptHeader: `Thank you for shopping at ${input.storeName.trim()}!`,
+          displayIdleMessages: [`Welcome to ${input.storeName.trim()} 👋`, 'Ask our team about phone protection and repairs'],
+        } satisfies Partial<Settings>)
+        db.registers = makeRegisters(input.registers)
+        db.displays = db.registers.map((r) => ({ registerId: r.id, phase: 'idle' as const, updatedAt: now }))
+        db.demo = false
+        db.seededAt = now
+        pushLog(db, { userId: owner.id, userName: owner.name, action: 'system.setup', entity: 'system', description: `Store "${db.settings.storeName}" set up with ${db.registers.length} register${db.registers.length === 1 ? '' : 's'}`, severity: 'warning' })
+        result = owner
+      })
+      const st = get().db.settings
+      configureCurrency(st.locale, st.currency)
+      return result
+    },
+    startFresh: () => {
+      const db = buildBlank()
+      configureCurrency(db.settings.locale, db.settings.currency)
+      set({ db })
+      persist(db)
+    },
     resetDemo: () => {
       const db = buildSeed()
       configureCurrency(db.settings.locale, db.settings.currency)
@@ -850,8 +926,44 @@ if (channel) {
   }
 }
 window.addEventListener('storage', (e) => {
-  if (e.key === STORAGE_KEY && !channel) useDB.getState().hydrate()
+  if (e.key === STORAGE_KEY && !channel && !isCloud) useDB.getState().hydrate()
 })
+
+// ─── Cloud sync (inbound) ────────────────────────────────────────────────────
+let cacheTimer: number | null = null
+function saveCache(db: Database) {
+  if (cacheTimer) window.clearTimeout(cacheTimer)
+  cacheTimer = window.setTimeout(() => { try { localStorage.setItem(STORAGE_KEY, JSON.stringify(db)) } catch { /* ignore */ } }, 250)
+}
+function applyRemote(change: RemoteChange) {
+  const { db } = useDB.getState()
+  const col = change.col
+  let arr: Item[]
+  if (change.all) {
+    arr = change.all
+  } else {
+    const removes = new Set(change.removes ?? [])
+    const upserts = new Map((change.upserts ?? []).map((i) => [keyOf(col, i), i]))
+    arr = (db[col] as unknown as Item[])
+      .filter((i) => !removes.has(keyOf(col, i)))
+      .map((i) => { const k = keyOf(col, i); const u = upserts.get(k); if (u) upserts.delete(k); return u ?? i })
+    upserts.forEach((u) => arr.push(u))
+    const sorter = SORTERS_FOR_APPLY[col]
+    if (sorter && upserts.size) arr.sort(sorter)
+  }
+  const next = { ...db, [col]: arr, demo: false } as Database
+  useDB.setState({ db: next })
+  saveCache(next)
+}
+function applyRemoteSettings(settings: Settings | null) {
+  if (!settings) return
+  const { db } = useDB.getState()
+  const next = { ...db, settings: { ...db.settings, ...settings } }
+  configureCurrency(next.settings.locale, next.settings.currency)
+  useDB.setState({ db: next })
+  saveCache(next)
+}
+startCloud(applyRemote, applyRemoteSettings)
 
 // ─── Selectors / hooks ───────────────────────────────────────────────────────
 export const useSettings = () => useDB((s) => s.db.settings)

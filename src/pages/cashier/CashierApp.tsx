@@ -29,6 +29,7 @@ export default function CashierApp() {
 function PinLogin() {
   const users = useDB((s) => s.db.users)
   const settings = useDB((s) => s.db.settings)
+  const demo = useDB((s) => s.db.demo !== false)
   const login = useSession((s) => s.loginCashier)
   const [pin, setPin] = useState('')
   const [error, setError] = useState('')
@@ -97,7 +98,7 @@ function PinLogin() {
           </div>
         </div>
       </main>
-      <footer className="text-center text-[11px] text-slate-500 pb-6 font-mono">Demo PINs: 1111 / 2222 / 3333 / 9999 (manager)</footer>
+      <footer className="text-center text-[11px] text-slate-500 pb-6 font-mono">{demo ? 'Demo PINs: 1111 / 2222 / 3333 / 9999 (manager)' : 'Forgot your PIN? Ask the owner or a manager to reset it under Staff.'}</footer>
     </div>
   )
 }

@@ -434,6 +434,8 @@ export interface DisplayState {
 export interface Database {
   version: number
   seededAt: string
+  /** true while the browser holds generated demo data; false for a real store */
+  demo?: boolean
   users: User[]
   categories: Category[]
   brands: Brand[]

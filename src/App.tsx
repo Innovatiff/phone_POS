@@ -4,6 +4,7 @@ import { ConfirmHost, Spinner, ToastHost } from '@/components/ui'
 import { AdminLayout } from '@/pages/admin/AdminLayout'
 import Landing from '@/pages/Landing'
 import AdminLogin from '@/pages/admin/AdminLogin'
+import { CloudGate } from '@/components/CloudGate'
 
 const Dashboard = lazy(() => import('@/pages/admin/Dashboard'))
 const SalesAnalytics = lazy(() => import('@/pages/admin/SalesAnalytics'))
@@ -25,6 +26,7 @@ const ActivityLog = lazy(() => import('@/pages/admin/ActivityLog'))
 const Reports = lazy(() => import('@/pages/admin/Reports'))
 const SettingsPage = lazy(() => import('@/pages/admin/Settings'))
 
+const Setup = lazy(() => import('@/pages/Setup'))
 const CashierApp = lazy(() => import('@/pages/cashier/CashierApp'))
 const CustomerDisplay = lazy(() => import('@/pages/display/CustomerDisplay'))
 
@@ -36,8 +38,10 @@ export default function App() {
   return (
     <BrowserRouter>
       <Suspense fallback={<Loading />}>
+        <CloudGate>
         <Routes>
           <Route path="/" element={<Landing />} />
+          <Route path="/setup" element={<Setup />} />
           <Route path="/admin/login" element={<AdminLogin />} />
           <Route path="/admin" element={<AdminLayout />}>
             <Route index element={<Dashboard />} />
@@ -66,6 +70,7 @@ export default function App() {
           <Route path="/display" element={<CustomerDisplay />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
+        </CloudGate>
       </Suspense>
       <ToastHost />
       <ConfirmHost />

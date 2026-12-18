@@ -115,11 +115,12 @@ function Shell() {
 }
 
 function SidebarContent({ expanded, unread }: { expanded: boolean; unread: number }) {
+  const storeName = useDB((s) => s.db.settings.storeName)
   return (
     <>
       <div className="h-16 flex items-center px-4 gap-3 border-b border-white/5">
         <div className="w-10 h-10 rounded-xl bg-brand-600 text-white flex items-center justify-center shrink-0"><Smartphone size={20} /></div>
-        {expanded && <div className="font-bold text-white text-[15px] whitespace-nowrap">Phone man</div>}
+        {expanded && <div className="font-bold text-white text-[15px] whitespace-nowrap truncate max-w-[160px]">{storeName}</div>}
       </div>
       <nav className="flex-1 overflow-y-auto py-3 px-3 flex flex-col gap-1">
         {NAV.map((n) => (
