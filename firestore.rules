@@ -1,11 +1,19 @@
 rules_version = '2';
 // Phone man POS — Firestore security rules.
-// Every device signs in once with the store account (Firebase Authentication, email/password).
-// Only signed-in devices can read or write the store's data; nobody else can reach it.
+//
+// Every device signs in once with the STORE ACCOUNT (Firebase Authentication, email/password).
+// Only that account can read or write the store's data. Put its email address in STORE_ACCOUNTS
+// below (several addresses are allowed, for example one per location), then Publish.
 service cloud.firestore {
   match /databases/{database}/documents {
+    function isStoreDevice() {
+      let STORE_ACCOUNTS = ['pos@thephoneman.com'];
+      return request.auth != null
+        && request.auth.token.email != null
+        && request.auth.token.email.lower() in STORE_ACCOUNTS;
+    }
     match /stores/{storeId}/{document=**} {
-      allow read, write: if request.auth != null;
+      allow read, write: if isStoreDevice();
     }
     match /{document=**} {
       allow read, write: if false;

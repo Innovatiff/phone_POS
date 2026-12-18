@@ -25,14 +25,15 @@ Keep the demo site as it is for showing prospects. Create a **second Netlify sit
 5. **Authentication → Users → Add user**: this is the **store account** every device signs in with once.
    - Email: something you control, for example `pos@thephoneman.com` or `thephoneman.pos@innovatif.com`.
    - Password: a long random password (at least 16 characters). Save it in your password manager. You will type it on each device in step 5.
-6. **Project settings (gear icon) → General → Your apps → Web (`</>`)**: nickname `pos-web`, do **not** tick Firebase Hosting → **Register app**. Copy the six values shown in `firebaseConfig` (apiKey, authDomain, projectId, storageBucket, messagingSenderId, appId). You need them in step 3.
+6. **Authentication → Settings → User actions**: untick **Enable create (sign-up)** and Save. Otherwise anyone who finds the public web key could create their own account; the rules below also restrict access to the store account's email, so this is a second lock.
+7. **Project settings (gear icon) → General → Your apps → Web (`</>`)**: nickname `pos-web`, do **not** tick Firebase Hosting → **Register app**. Copy the six values shown in `firebaseConfig` (apiKey, authDomain, projectId, storageBucket, messagingSenderId, appId). You need them in step 3.
 
 ## 2. Paste the security rules (2 min)
 
 1. **Build → Firestore Database → Rules**.
-2. Replace the contents with the file `firestore.rules` from this repository and **Publish**.
+2. Replace the contents with the file `firestore.rules` from this repository. In the line `let STORE_ACCOUNTS = ['pos@thephoneman.com'];` put the store account email from step 1.5 (lower-case), then **Publish**.
 
-The rules allow read and write only to a signed-in device. Without them Firebase blocks everything (production mode) or, with the "test mode" rules, would leave the data open to the internet — never use test mode for a live store.
+The rules allow read and write only to a device signed in as the store account. Without them Firebase blocks everything (production mode) or, with the "test mode" rules, would leave the data open to the internet — never use test mode for a live store.
 
 ## 3. Create the live Netlify site (10 min)
 
@@ -100,7 +101,7 @@ A device that is lost or stolen: Firebase → Authentication → Users → reset
 | Symptom | Fix |
 | --- | --- |
 | Site still shows demo data and demo logins | The `VITE_FIREBASE_*` variables are missing or the site was not rebuilt after adding them: Netlify → Deploys → Clear cache and deploy site. |
-| "Cloud read refused" / "Cloud write refused" | Rules not published (step 2) or the device is not signed in. Check Firestore → Rules. |
+| "Cloud read refused" / "Cloud write refused" | Rules not published (step 2), the store account email in the rules does not match the one the device signed in with, or the device is not signed in. Check Firestore → Rules. |
 | "Email/password sign-in is not enabled" | Step 1.4 was skipped. |
 | Connect screen says unauthorized domain | Add the site domain under Firebase → Authentication → Settings → Authorized domains. |
 | Two registers printed the same receipt number | Both sold within the same second while one was offline; the system skips used numbers once it reconnects. Harmless, but tell the provider if it repeats. |
