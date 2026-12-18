@@ -85,6 +85,7 @@ export const useCloud = create<CloudState>(() => ({
         : code.includes('too-many-requests') ? 'Too many attempts. Wait a minute and try again.'
         : code.includes('network') ? 'No internet connection'
         : code.includes('operation-not-allowed') ? 'Email/password sign-in is not enabled in Firebase Authentication'
+        : code.includes('configuration-not-found') ? 'Firebase Authentication has not been set up for this project yet (Firebase console → Authentication → Get started → Email/Password)'
         : `Sign-in failed (${code || 'unknown error'})`
       return { ok: false, message }
     }
