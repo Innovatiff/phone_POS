@@ -62,7 +62,7 @@ export default function Staff() {
   const save = () => {
     const name = form.name.trim()
     if (!name) { toast.error('Name is required'); return }
-    if (!/^\d{4,6}$/.test(form.pin)) { toast.error('PIN must be 4–6 digits'); return }
+    if (!/^\d{4}$/.test(form.pin)) { toast.error('The PIN must be exactly 4 digits'); return }
     if (db.users.some((u) => u.pin === form.pin && u.id !== drawer?.id)) { toast.error('That PIN is already in use by another staff member'); return }
     if (form.email && db.users.some((u) => u.email.toLowerCase() === form.email.trim().toLowerCase() && u.id !== drawer?.id)) { toast.error('That email is already in use'); return }
     if (form.role !== 'cashier' && !form.email.trim()) { toast.error('Admins and managers need an email to sign in'); return }
@@ -211,8 +211,8 @@ export default function Staff() {
                 <option value="admin">Admin</option>
               </Select>
             </Field>
-            <Field label="Cashier PIN" required hint="4–6 digits, must be unique">
-              <Input inputMode="numeric" maxLength={6} value={form.pin} onChange={(e) => setForm((f) => ({ ...f, pin: e.target.value.replace(/\D/g, '').slice(0, 6) }))} className={cx('font-mono tracking-widest', form.pin && !/^\d{4,6}$/.test(form.pin) && 'border-red-400')} />
+            <Field label="Employee PIN" required hint="4 digits, unique. Opens and unlocks their shift on a register">
+              <Input inputMode="numeric" maxLength={4} value={form.pin} onChange={(e) => setForm((f) => ({ ...f, pin: e.target.value.replace(/\D/g, '').slice(0, 4) }))} className={cx('font-mono tracking-widest', form.pin && !/^\d{4}$/.test(form.pin) && 'border-red-400')} />
             </Field>
             {form.role !== 'cashier' && (
               <Field label="Password" required hint="Min. 6 characters · admin/manager console login" className="sm:col-span-2">

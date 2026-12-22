@@ -16,11 +16,11 @@ import type { Database, Settings } from '@/lib/types'
 export type CollectionKey = Exclude<keyof Database, 'version' | 'seededAt' | 'demo' | 'settings'>
 export const COLLECTIONS: CollectionKey[] = [
   'users', 'categories', 'brands', 'suppliers', 'products', 'customers', 'registers', 'shifts', 'transactions',
-  'stockMovements', 'activity', 'promotions', 'purchaseOrders', 'repairs', 'alerts', 'carts', 'displays',
+  'stockMovements', 'activity', 'promotions', 'purchaseOrders', 'repairs', 'alerts', 'carts', 'invoices',
 ]
 export type Item = Record<string, unknown>
 
-export const keyOf = (col: CollectionKey, item: Item): string => String(col === 'displays' ? item.registerId : item.id)
+export const keyOf = (_col: CollectionKey, item: Item): string => String(item.id)
 
 /** Deterministic JSON (sorted keys, undefined dropped) so a Firestore round-trip compares equal. */
 export function stableStringify(v: unknown): string {
@@ -48,7 +48,7 @@ const SORTERS: Partial<Record<CollectionKey, (a: Item, b: Item) => number>> = {
   categories: (a, b) => Number(a.sortOrder ?? 0) - Number(b.sortOrder ?? 0),
   brands: (a, b) => String(a.name).localeCompare(String(b.name)),
   registers: (a, b) => String(a.id).localeCompare(String(b.id), undefined, { numeric: true }),
-  displays: (a, b) => String(a.registerId).localeCompare(String(b.registerId), undefined, { numeric: true }),
+  invoices: (a, b) => timeField(a).localeCompare(timeField(b)),
 }
 
 // ─── Public state ────────────────────────────────────────────────────────────

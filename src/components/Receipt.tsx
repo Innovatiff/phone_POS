@@ -41,7 +41,6 @@ export function Receipt({ tx, compact }: { tx: Transaction; compact?: boolean })
       <div className="border-t border-dashed border-slate-300 my-3" />
       <div className="flex justify-between"><span>Subtotal</span><span>{money(tx.subtotal)}</span></div>
       {tx.discountTotal !== 0 && <div className="flex justify-between"><span>Discounts{tx.promoCode ? ` (${tx.promoCode})` : ''}</span><span>-{money(Math.abs(tx.discountTotal))}</span></div>}
-      {tx.loyaltyRedeemed > 0 && <div className="flex justify-between"><span>Loyalty points ({tx.loyaltyRedeemed})</span><span>-{money(tx.loyaltyRedeemed * s.loyaltyPointValue)}</span></div>}
       <div className="flex justify-between"><span>{s.taxName} ({s.taxRate}%)</span><span>{money(tx.taxTotal)}</span></div>
       <div className="flex justify-between text-base font-bold mt-1"><span>TOTAL</span><span>{money(tx.total)}</span></div>
       <div className="border-t border-dashed border-slate-300 my-3" />
@@ -50,7 +49,7 @@ export function Receipt({ tx, compact }: { tx: Transaction; compact?: boolean })
       ))}
       {tx.change > 0 && <div className="flex justify-between"><span>Change</span><span>{money(tx.change)}</span></div>}
       {tendered > tx.total && tx.change === 0 && null}
-      {tx.loyaltyEarned > 0 && <div className="flex justify-between text-slate-600 mt-2"><span>Points earned</span><span>+{tx.loyaltyEarned}</span></div>}
+      {tx.type === 'refund' && customer && <div className="mt-2 text-[11px] text-slate-600">Refunded to store credit. {customer.name}'s credit balance: {money(customer.storeCredit)}</div>}
       {tx.note && <div className="mt-2 text-[11px] text-slate-600">Note: {tx.note}</div>}
       {tx.status === 'voided' && <div className="mt-2 text-center font-bold text-red-600">*** VOIDED{tx.voidReason ? ` – ${tx.voidReason}` : ''} ***</div>}
       <div className="border-t border-dashed border-slate-300 my-3" />

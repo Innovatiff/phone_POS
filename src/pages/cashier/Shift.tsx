@@ -1,18 +1,18 @@
 import React, { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { ArrowDownToLine, ArrowUpFromLine, Printer, DoorClosed, Clock, Banknote, CreditCard, Wallet, RotateCcw, Monitor, CheckCircle2, AlertTriangle } from 'lucide-react'
+import { ArrowDownToLine, ArrowUpFromLine, Printer, DoorClosed, Clock, Banknote, CreditCard, Wallet, RotateCcw, Lock, CheckCircle2, AlertTriangle, FileText } from 'lucide-react'
 import type { Shift as ShiftT } from '@/lib/types'
 import { useDB, useOpenShift } from '@/store/db'
 import { hasPerm, useCashierUser, useSession } from '@/store/session'
-import { Avatar, Badge, Card, EmptyState, Field, Input, KV, Modal, PageHeader, Segmented, StatCard, Textarea, toast } from '@/components/ui'
+import { Avatar, Badge, Card, EmptyState, Field, Input, KV, Modal, PageHeader, StatCard, Textarea, toast } from '@/components/ui'
 import { CASH_DENOMINATIONS, PAYMENT_LABELS } from '@/lib/pos'
 import { ago, cx, fmtDateTime, fmtTime, money, round2 } from '@/lib/utils'
+import { openPrint, shiftFigures, shiftReportHTML } from '@/lib/print'
 import { parseAmount, requestManagerPin } from './shared'
 
 export default function ShiftPage() {
-  const user = useCashierUser()!
   const registerId = useSession((s) => s.registerId)!
-  const selectRegister = useSession((s) => s.selectRegister)
+  const logoutCashier = useSession((s) => s.logoutCashier)
   const db = useDB((s) => s.db)
   const shift = useOpenShift(registerId)
   const navigate = useNavigate()
@@ -21,27 +21,30 @@ export default function ShiftPage() {
   const [closing, setClosing] = useState(false)
   const register = db.registers.find((r) => r.id === registerId)
 
-  const backToRegisters = () => { selectRegister(undefined); navigate('/cashier') }
+  // the day is done: back to the PIN screen so the next employee can open their shift
+  const finish = () => { logoutCashier(); navigate('/cashier') }
 
-  if (closed) return <ClosingSummary shift={closed} onBack={backToRegisters} />
+  if (closed) return <ClosingSummary shift={closed} onDone={finish} />
   if (!shift) {
     return (
       <div className="max-w-3xl mx-auto">
-        <Card><EmptyState icon={<Clock size={22} />} title="No open shift on this register" description="Open a shift from the register selection screen to start selling." action={<button className="btn-primary" onClick={backToRegisters}><Monitor size={15} /> Back to registers</button>} /></Card>
+        <Card><EmptyState icon={<Clock size={22} />} title="No open shift on this register" description="Enter your PIN on the lock screen to open a shift." action={<button className="btn-primary" onClick={finish}><Lock size={15} /> Back to PIN screen</button>} /></Card>
       </div>
     )
   }
-  return <OpenShiftPanel shift={shift} onMovement={(t) => setMovement(t)} onClose={() => setClosing(true)} movement={movement} closeMovement={() => setMovement(undefined)} closing={closing} closeClosing={() => setClosing(false)} onClosed={(s) => { setClosing(false); setClosed(s) }} registerName={register?.name ?? ''} userName={user.name} />
+  return <OpenShiftPanel shift={shift} onMovement={(t) => setMovement(t)} onClose={() => setClosing(true)} movement={movement} closeMovement={() => setMovement(undefined)} closing={closing} closeClosing={() => setClosing(false)} onClosed={(s) => { setClosing(false); setClosed(s) }} registerName={register?.name ?? registerId} />
 }
 
-function shiftCash(shift: ShiftT, cashRefunds: number) {
-  const ins = shift.cashMovements.filter((m) => m.type === 'in').reduce((a, m) => a + m.amount, 0)
-  const outs = shift.cashMovements.filter((m) => m.type === 'out').reduce((a, m) => a + m.amount, 0)
-  return { ins, outs, expected: round2(shift.openingFloat + shift.cashSales + ins - outs + cashRefunds) }
+/** Print the full report of a shift. Returns false when the browser blocked the window. */
+function printShiftReport(shift: ShiftT): boolean {
+  const db = useDB.getState().db
+  const fresh = db.shifts.find((x) => x.id === shift.id) ?? shift
+  const reg = db.registers.find((r) => r.id === fresh.registerId)
+  return openPrint(`${fresh.status === 'closed' ? 'End of day report' : 'Shift report'} · ${reg?.name ?? ''}`, shiftReportHTML(db, fresh))
 }
 
-function OpenShiftPanel({ shift, onMovement, onClose, movement, closeMovement, closing, closeClosing, onClosed, registerName, userName }: {
-  shift: ShiftT; onMovement: (t: 'in' | 'out') => void; onClose: () => void; movement?: 'in' | 'out'; closeMovement: () => void; closing: boolean; closeClosing: () => void; onClosed: (s: ShiftT) => void; registerName: string; userName: string
+function OpenShiftPanel({ shift, onMovement, onClose, movement, closeMovement, closing, closeClosing, onClosed, registerName }: {
+  shift: ShiftT; onMovement: (t: 'in' | 'out') => void; onClose: () => void; movement?: 'in' | 'out'; closeMovement: () => void; closing: boolean; closeClosing: () => void; onClosed: (s: ShiftT) => void; registerName: string
 }) {
   const user = useCashierUser()!
   const db = useDB((s) => s.db)
@@ -54,9 +57,9 @@ function OpenShiftPanel({ shift, onMovement, onClose, movement, closeMovement, c
     txs.filter((t) => t.status !== 'voided').forEach((t) => t.payments.forEach((p) => { m[p.method] = round2((m[p.method] ?? 0) + p.amount) }))
     return m
   }, [txs])
-  const cashRefunds = txs.filter((t) => t.type === 'refund').reduce((a, t) => a + t.payments.filter((p) => p.method === 'cash').reduce((b, p) => b + p.amount, 0), 0)
-  const { ins, outs, expected } = shiftCash(shift, cashRefunds)
-  const otherTotal = Object.entries(byMethod).filter(([k]) => k !== 'cash' && k !== 'card').reduce((a, [, v]) => a + Math.max(0, v), 0)
+  const figures = useMemo(() => shiftFigures(db, shift), [db, shift])
+  const { cashRefunds, payIns: ins, payOuts: outs, expectedCash: expected, invoiceCash } = figures
+  const acctPays = useMemo(() => db.invoices.flatMap((i) => i.payments.filter((p) => p.shiftId === shift.id).map((p) => ({ i, p }))).sort((a, b) => b.p.createdAt.localeCompare(a.p.createdAt)), [db.invoices, shift.id])
   const hourly = useMemo(() => {
     const start = new Date(shift.openedAt).getHours()
     const now = new Date().getHours()
@@ -65,23 +68,7 @@ function OpenShiftPanel({ shift, onMovement, onClose, movement, closeMovement, c
     return arr
   }, [txs, shift.openedAt])
 
-  const printX = () => {
-    const w = window.open('', '_blank', 'width=420,height=720')
-    if (!w) { toast.error('Popup blocked'); return }
-    const row = (k: string, v: string) => `<div class="r"><span>${k}</span><b>${v}</b></div>`
-    const html = `<!doctype html><html><head><title>X report</title><style>body{font-family:ui-monospace,Menlo,monospace;font-size:12px;padding:16px;color:#0f172a}h1{font-size:16px;text-align:center;margin:0 0 4px}h2{font-size:12px;margin:14px 0 6px;border-bottom:1px dashed #cbd5e1;padding-bottom:4px}.r{display:flex;justify-content:space-between;padding:2px 0}.c{text-align:center;color:#64748b}</style></head><body>
-      <h1>${db.settings.storeName.toUpperCase()}</h1><div class="c">X REPORT · ${registerName}</div><div class="c">${fmtDateTime(new Date().toISOString())}</div>
-      <h2>Shift</h2>${row('Opened', fmtDateTime(shift.openedAt))}${row('Cashier', opener?.name ?? '')}${row('Printed by', userName)}${row('Opening float', money(shift.openingFloat))}
-      <h2>Sales</h2>${row('Sales count', String(shift.salesCount))}${row('Sales total', money(shift.salesTotal))}${row('Refunds', `${shift.refundsCount} · ${money(shift.refundsTotal)}`)}${row('Net', money(shift.salesTotal + shift.refundsTotal))}
-      <h2>Tenders</h2>${Object.entries(byMethod).map(([k, v]) => row(PAYMENT_LABELS[k] ?? k, money(v))).join('')}
-      <h2>Cash drawer</h2>${row('Opening float', money(shift.openingFloat))}${row('Cash sales', money(shift.cashSales))}${row('Cash refunds', money(cashRefunds))}${row('Cash in', money(ins))}${row('Cash out', `-${money(outs)}`)}${row('Expected in drawer', money(expected))}
-      ${shift.cashMovements.length ? `<h2>Movements</h2>${shift.cashMovements.map((m) => row(`${fmtTime(m.createdAt)} ${m.type === 'in' ? 'IN' : 'OUT'} · ${m.reason}`, `${m.type === 'in' ? '+' : '-'}${money(m.amount)}`)).join('')}` : ''}
-      </body></html>`
-    w.document.write(html)
-    w.document.close()
-    w.focus()
-    setTimeout(() => w.print(), 250)
-  }
+  const printX = () => { if (!printShiftReport(shift)) toast.error('Popup blocked — allow popups to print the report') }
 
   return (
     <div className="max-w-6xl mx-auto">
@@ -89,15 +76,15 @@ function OpenShiftPanel({ shift, onMovement, onClose, movement, closeMovement, c
         actions={<>
           <button className="btn-secondary" onClick={() => onMovement('in')}><ArrowDownToLine size={15} /> Cash in</button>
           <button className="btn-secondary" onClick={() => onMovement('out')}><ArrowUpFromLine size={15} /> Cash out</button>
-          <button className="btn-secondary" onClick={printX}><Printer size={15} /> Print X report</button>
+          <button className="btn-secondary" onClick={printX}><Printer size={15} /> Print report</button>
           <button className="btn-danger" onClick={onClose}><DoorClosed size={15} /> Close shift</button>
         </>} />
 
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
         <StatCard label="Sales" value={money(shift.salesTotal)} hint={`${shift.salesCount} transaction${shift.salesCount === 1 ? '' : 's'}`} trend={hourly.length > 1 ? hourly : undefined} color="#2563eb" />
-        <StatCard label="Refunds" value={money(Math.abs(shift.refundsTotal))} hint={`${shift.refundsCount} refund${shift.refundsCount === 1 ? '' : 's'}`} color="#ef4444" icon={<RotateCcw size={13} />} />
-        <StatCard label="Expected cash" value={money(expected)} hint={`Float ${money(shift.openingFloat)} + cash sales ${money(shift.cashSales)}`} icon={<Banknote size={13} />} />
-        <StatCard label="Net takings" value={money(shift.salesTotal + shift.refundsTotal)} hint="Sales minus refunds" color="#22c55e" />
+        <StatCard label="Account payments" value={money(shift.invoicePayments ?? 0)} hint={`${shift.invoicePaymentsCount ?? 0} received on invoices`} color="#22c55e" icon={<FileText size={13} />} />
+        <StatCard label="Returns to credit" value={money(Math.abs(shift.refundsTotal))} hint={`${shift.refundsCount} return${shift.refundsCount === 1 ? '' : 's'} · no money back`} color="#8b5cf6" icon={<RotateCcw size={13} />} />
+        <StatCard label="Expected cash" value={money(expected)} hint={`Float ${money(shift.openingFloat)} + cash taken ${money(round2(shift.cashSales + invoiceCash))}`} icon={<Banknote size={13} />} />
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 mt-4">
@@ -116,6 +103,7 @@ function OpenShiftPanel({ shift, onMovement, onClose, movement, closeMovement, c
           <div className="text-sm">
             <KV label="Opening float" value={money(shift.openingFloat)} />
             <KV label="Cash sales" value={`+${money(shift.cashSales)}`} />
+            <KV label="Cash account payments" value={`+${money(invoiceCash)}`} />
             {cashRefunds !== 0 && <KV label="Cash refunds" value={<span className="text-red-600">{money(cashRefunds)}</span>} />}
             <KV label="Cash in" value={<span className="text-emerald-600">+{money(ins)}</span>} />
             <KV label="Cash out" value={<span className="text-red-600">−{money(outs)}</span>} />
@@ -139,6 +127,22 @@ function OpenShiftPanel({ shift, onMovement, onClose, movement, closeMovement, c
           )}
         </Card>
       </div>
+
+      {acctPays.length > 0 && (
+        <Card className="mt-4" title="Account payments this shift" subtitle={`${acctPays.length} received · ${money(shift.invoicePayments ?? 0)}`}>
+          <ul className="divide-y divide-slate-100 -mx-1 max-h-60 overflow-y-auto">
+            {acctPays.map(({ i, p }) => (
+              <li key={p.id} className="flex items-center gap-3 px-1 py-2 text-sm">
+                <span className="font-mono text-xs font-semibold text-slate-700 w-24">{p.number}</span>
+                <span className="text-xs text-slate-400 w-12">{fmtTime(p.createdAt)}</span>
+                <span className="text-slate-600 truncate flex-1">{db.customers.find((c) => c.id === i.customerId)?.name ?? 'Customer'} · {i.number}{p.kind === 'down' ? ' · down payment' : ''}</span>
+                <Badge tone="green">{PAYMENT_LABELS[p.method] ?? p.method}</Badge>
+                <span className="font-semibold tabular-nums w-24 text-right">{money(p.amount)}</span>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      )}
 
       <Card className="mt-4" title="Transactions this shift" subtitle={`${txs.length} total`}>
         {txs.length === 0 ? <div className="text-sm text-slate-400 py-4 text-center">Nothing yet — go sell something.</div> : (
@@ -165,10 +169,12 @@ function OpenShiftPanel({ shift, onMovement, onClose, movement, closeMovement, c
         toast.success(`${movement === 'in' ? 'Cash in' : 'Cash out'} of ${money(amount)} recorded`)
         closeMovement()
       }} />
-      <CloseShiftModal open={closing} onClose={closeClosing} expected={expected} onSubmit={(count, note) => {
-        const s = closeShift(shift.id, count, user.id, note || undefined)
+      <CloseShiftModal open={closing} onClose={closeClosing} expected={expected} onSubmit={(count, note, denominations) => {
+        const s = closeShift(shift.id, count, user.id, note || undefined, denominations)
         if (!s) { toast.error('Could not close shift'); return }
-        toast.success('Shift closed')
+        // the full report of the day prints as soon as the drawer is counted
+        if (printShiftReport(s)) toast.success('Shift closed — printing the report')
+        else toast.error('Shift closed. Popup blocked — use "Print report again" to print it.')
         onClosed(s)
       }} />
     </div>
@@ -221,46 +227,46 @@ function CashMovementModal({ type, onClose, onSubmit }: { type?: 'in' | 'out'; o
   )
 }
 
-function CloseShiftModal({ open, onClose, expected, onSubmit }: { open: boolean; onClose: () => void; expected: number; onSubmit: (count: number, note: string) => void }) {
+function CloseShiftModal({ open, onClose, expected, onSubmit }: { open: boolean; onClose: () => void; expected: number; onSubmit: (count: number, note: string, denominations: Record<string, number>) => void }) {
   const settings = useDB((s) => s.db.settings)
-  const [mode, setMode] = useState<'count' | 'amount'>('count')
   const [counts, setCounts] = useState<Record<string, string>>({})
-  const [amount, setAmount] = useState('')
   const [note, setNote] = useState('')
-  React.useEffect(() => { if (open) { setCounts({}); setAmount(''); setNote(''); setMode('count') } }, [open])
-  const counted = mode === 'count' ? round2(CASH_DENOMINATIONS.reduce((a, d) => a + d * (parseInt(counts[String(d)] ?? '0', 10) || 0), 0)) : round2(parseAmount(amount))
+  React.useEffect(() => { if (open) { setCounts({}); setNote('') } }, [open])
+  const qty = (d: number) => Math.max(0, parseInt(counts[String(d)] ?? '0', 10) || 0)
+  const counted = round2(CASH_DENOMINATIONS.reduce((a, d) => a + d * qty(d), 0))
   const variance = round2(counted - expected)
   const bump = (d: number, delta: number) => setCounts((c) => ({ ...c, [String(d)]: String(Math.max(0, (parseInt(c[String(d)] ?? '0', 10) || 0) + delta)) }))
+  const touched = Object.values(counts).some((v) => v !== '')
+  const submit = () => {
+    if (!touched) { toast.error('Count the drawer: enter how many of each note and coin'); return }
+    const denominations: Record<string, number> = {}
+    CASH_DENOMINATIONS.forEach((d) => { if (qty(d) > 0) denominations[String(d)] = qty(d) })
+    onSubmit(counted, note.trim(), denominations)
+  }
+  const row = (d: number) => {
+    const n = qty(d)
+    return (
+      <div key={d} className="flex items-center gap-2 text-sm">
+        <span className="w-14 font-semibold text-slate-700 tabular-nums">{d >= 1 ? `${settings.currencySymbol}${d}` : `${Math.round(d * 100)}¢`}</span>
+        <button type="button" className="w-8 h-8 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 text-base leading-none" onClick={() => bump(d, -1)} aria-label={`One less ${d}`}>−</button>
+        <input type="number" min={0} inputMode="numeric" value={counts[String(d)] ?? ''} onChange={(e) => setCounts({ ...counts, [String(d)]: e.target.value.replace(/[^0-9]/g, '') })} placeholder="0" aria-label={`Count of ${d}`} className="input !w-16 !px-2 !py-1.5 text-center tabular-nums" />
+        <button type="button" className="w-8 h-8 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 text-base leading-none" onClick={() => bump(d, 1)} aria-label={`One more ${d}`}>+</button>
+        <span className="ml-auto text-slate-500 tabular-nums text-xs">{n > 0 ? money(d * n) : ''}</span>
+      </div>
+    )
+  }
   return (
-    <Modal open={open} onClose={onClose} size="lg" title="Close shift" subtitle="Count the cash in the drawer. The register will be locked afterwards."
-      footer={<><button className="btn-secondary" onClick={onClose}>Cancel</button><button className="btn-danger" onClick={() => onSubmit(counted, note.trim())}><DoorClosed size={15} /> Close shift with {money(counted)}</button></>}>
+    <Modal open={open} onClose={onClose} size="lg" title="Close shift" subtitle="Count the drawer by denomination. The full report of the day prints when you close."
+      footer={<><button className="btn-secondary" onClick={onClose}>Cancel</button><button className="btn-danger" onClick={submit}><DoorClosed size={15} /> Close shift &amp; print report</button></>}>
       <div className="grid grid-cols-1 md:grid-cols-[1fr_240px] gap-5 pb-2">
         <div>
-          <div className="flex items-center justify-between mb-3">
-            <div className="label !mb-0">Cash count</div>
-            <Segmented value={mode} onChange={setMode} options={[{ value: 'count', label: 'By denomination' }, { value: 'amount', label: 'Enter total' }]} />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-4">
+            <div><div className="label">Notes</div><div className="flex flex-col gap-1.5">{CASH_DENOMINATIONS.filter((d) => d >= 5).map(row)}</div></div>
+            <div><div className="label">Coins</div><div className="flex flex-col gap-1.5">{CASH_DENOMINATIONS.filter((d) => d < 5).map(row)}</div></div>
           </div>
-          {mode === 'count' ? (
-            <div className="grid grid-cols-2 gap-x-4 gap-y-1.5">
-              {CASH_DENOMINATIONS.map((d) => {
-                const n = parseInt(counts[String(d)] ?? '0', 10) || 0
-                return (
-                  <div key={d} className="flex items-center gap-2 text-sm">
-                    <span className="w-16 font-semibold text-slate-700 tabular-nums">{d >= 1 ? `${settings.currencySymbol}${d}` : `${Math.round(d * 100)}¢`}</span>
-                    <button type="button" className="w-7 h-7 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 text-base leading-none" onClick={() => bump(d, -1)}>−</button>
-                    <input type="number" min={0} value={counts[String(d)] ?? ''} onChange={(e) => setCounts({ ...counts, [String(d)]: e.target.value })} placeholder="0" className="input !w-16 !px-2 !py-1 text-center tabular-nums" />
-                    <button type="button" className="w-7 h-7 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 text-base leading-none" onClick={() => bump(d, 1)}>+</button>
-                    <span className="ml-auto text-slate-500 tabular-nums text-xs">{n > 0 ? money(d * n) : ''}</span>
-                  </div>
-                )
-              })}
-            </div>
-          ) : (
-            <div className="relative max-w-xs"><span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400">{settings.currencySymbol}</span><Input autoFocus type="number" min={0} step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} className="pl-7 h-12 text-xl font-bold tabular-nums" /></div>
-          )}
           <Field label="Closing note (optional)" className="mt-4"><Textarea value={note} onChange={(e) => setNote(e.target.value)} className="min-h-[56px]" placeholder="e.g. $20 short — customer disputed change" /></Field>
         </div>
-        <div className="rounded-2xl bg-slate-50 border border-slate-100 p-4 text-sm">
+        <div className="rounded-2xl bg-slate-50 border border-slate-100 p-4 text-sm self-start">
           <KV label="Expected" value={money(expected)} />
           <KV label="Counted" value={<span className="text-lg font-bold">{money(counted)}</span>} />
           <div className={cx('mt-3 rounded-xl px-3 py-3 text-center', Math.abs(variance) < 0.005 ? 'bg-emerald-50 text-emerald-700' : Math.abs(variance) >= 5 ? 'bg-red-50 text-red-700' : 'bg-amber-50 text-amber-700')}>
@@ -274,11 +280,13 @@ function CloseShiftModal({ open, onClose, expected, onSubmit }: { open: boolean;
   )
 }
 
-function ClosingSummary({ shift, onBack }: { shift: ShiftT; onBack: () => void }) {
+function ClosingSummary({ shift, onDone }: { shift: ShiftT; onDone: () => void }) {
   const db = useDB((s) => s.db)
   const reg = db.registers.find((r) => r.id === shift.registerId)
   const diff = shift.difference ?? 0
   const ok = Math.abs(diff) < 5
+  const den = shift.closingDenominations ?? {}
+  const rows = CASH_DENOMINATIONS.filter((d) => (den[String(d)] ?? 0) > 0)
   return (
     <div className="max-w-2xl mx-auto fade-up">
       <Card>
@@ -289,19 +297,30 @@ function ClosingSummary({ shift, onBack }: { shift: ShiftT; onBack: () => void }
         </div>
         <div className="grid grid-cols-2 gap-x-8 mt-6 text-sm">
           <KV label="Sales" value={`${shift.salesCount} · ${money(shift.salesTotal)}`} />
-          <KV label="Refunds" value={`${shift.refundsCount} · ${money(Math.abs(shift.refundsTotal))}`} />
+          <KV label="Account payments" value={`${shift.invoicePaymentsCount ?? 0} · ${money(shift.invoicePayments ?? 0)}`} />
           <KV label="Cash sales" value={money(shift.cashSales)} />
           <KV label="Card sales" value={money(shift.cardSales)} />
-          <KV label="Other" value={money(shift.otherSales)} />
+          <KV label="Returns to store credit" value={`${shift.refundsCount} · ${money(Math.abs(shift.refundsTotal))}`} />
           <KV label="Opening float" value={money(shift.openingFloat)} />
           <KV label="Expected cash" value={money(shift.expectedCash ?? 0)} />
           <KV label="Counted" value={money(shift.closingCount ?? 0)} />
         </div>
+        {rows.length > 0 && (
+          <div className="mt-4 rounded-xl border border-slate-100 p-3">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-2">Cash count</div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-6 gap-y-1 text-sm">
+              {rows.map((d) => <div key={d} className="flex justify-between tabular-nums"><span className="text-slate-500">{den[String(d)]} × {money(d)}</span><span className="font-medium text-slate-800">{money(round2(d * (den[String(d)] ?? 0)))}</span></div>)}
+            </div>
+          </div>
+        )}
         <div className={cx('mt-4 rounded-xl px-4 py-3 flex items-center justify-between', Math.abs(diff) < 0.005 ? 'bg-emerald-50 text-emerald-700' : ok ? 'bg-amber-50 text-amber-700' : 'bg-red-50 text-red-700')}>
           <span className="font-medium">Variance</span><span className="text-2xl font-bold tabular-nums">{diff > 0 ? '+' : ''}{money(diff)}</span>
         </div>
         {shift.notes && <div className="mt-3 text-xs text-slate-500">Note: {shift.notes}</div>}
-        <div className="mt-6 flex justify-center"><button className="btn-primary h-11 px-6" onClick={onBack}><Monitor size={16} /> Back to registers</button></div>
+        <div className="mt-6 flex justify-center gap-2">
+          <button className="btn-secondary h-11 px-5" onClick={() => { if (!printShiftReport(shift)) toast.error('Popup blocked — allow popups to print the report') }}><Printer size={16} /> Print report again</button>
+          <button className="btn-primary h-11 px-6" onClick={onDone}><Lock size={16} /> Done</button>
+        </div>
       </Card>
     </div>
   )

@@ -211,7 +211,7 @@ function PromotionEditor({ open, onClose, promo, onDelete }: { open: boolean; on
           <Field label="Name" required><Input autoFocus value={f.name} onChange={(e) => set('name', e.target.value)} placeholder="e.g. Spring accessories sale" /></Field>
           <Field label="Promo code" hint="Blank = applies automatically"><Input value={f.code} onChange={(e) => set('code', e.target.value.toUpperCase().replace(/\s/g, ''))} placeholder="SPRING10" className="font-mono uppercase" /></Field>
         </div>
-        <Field label="Description" hint="Shown on the customer display when active"><Input value={f.description} onChange={(e) => set('description', e.target.value)} placeholder="Short customer-facing description" /></Field>
+        <Field label="Description" hint="Shown to staff when the promotion is applied"><Input value={f.description} onChange={(e) => set('description', e.target.value)} placeholder="Short description" /></Field>
 
         <section>
           <span className="label">Discount type</span>

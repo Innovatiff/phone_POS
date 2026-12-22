@@ -7,7 +7,8 @@ import { Avatar, Badge, Card, EmptyState, Field, Input, KV, Modal, Money, PageHe
 import { Receipt, printReceipt } from '@/components/Receipt'
 import { ago, fmtDateTime, money, round2, titleCase, cx } from '@/lib/utils'
 import { PAYMENT_LABELS } from '@/lib/pos'
-import type { PaymentMethod, TransactionLine } from '@/lib/types'
+import type { TransactionLine } from '@/lib/types'
+import { CreditTarget } from '@/components/CreditTarget'
 
 const methodTone = (m: string) => (m === 'cash' ? 'green' : m === 'card' ? 'blue' : m === 'mobile' ? 'purple' : m === 'store_credit' ? 'amber' : m === 'gift_card' ? 'pink' : 'cyan') as 'green' | 'blue' | 'purple' | 'amber' | 'pink' | 'cyan'
 const typeTone = (t: string) => (t === 'sale' ? 'blue' : t === 'refund' ? 'red' : t === 'exchange' ? 'purple' : 'slate') as 'blue' | 'red' | 'purple' | 'slate'
@@ -116,12 +117,6 @@ export default function TransactionDetail() {
                 ))}
                 {tx.change > 0 && <KV label="Change given" value={money(tx.change)} />}
               </div>
-              {(tx.loyaltyEarned > 0 || tx.loyaltyRedeemed > 0) && (
-                <div className="border-t border-slate-100 pt-2 mt-1">
-                  {tx.loyaltyEarned > 0 && <KV label="Loyalty points earned" value={<span className="text-emerald-600">+{tx.loyaltyEarned}</span>} />}
-                  {tx.loyaltyRedeemed > 0 && <KV label="Loyalty points redeemed" value={<span className="text-red-600">-{tx.loyaltyRedeemed} ({money(tx.loyaltyRedeemed * db.settings.loyaltyPointValue)})</span>} />}
-                </div>
-              )}
               <div className="border-t border-slate-100 pt-2 mt-1">
                 <KV label="Cost of goods" value={money(tx.costTotal)} />
                 <KV label="Gross margin" value={<span className={margin >= 0 ? 'text-emerald-600' : 'text-red-600'}>{money(net - tx.costTotal)} ({margin.toFixed(1)}%)</span>} />
@@ -250,7 +245,8 @@ function RefundModal({ txId, onClose, onDone, refund, adminId }: { txId: string;
     tx.lines.forEach((l) => { o[l.id] = { qty: 0, restock: true } })
     return o
   })
-  const [method, setMethod] = useState<PaymentMethod>(tx.payments[0]?.method ?? 'cash')
+  const [creditTo, setCreditTo] = useState('')
+  const saleCustomer = tx.customerId ? db.customers.find((c) => c.id === tx.customerId) : undefined
   const [reason, setReason] = useState('')
   const openShift = db.shifts.find((s) => s.registerId === tx.registerId && s.status === 'open')
   const register = db.registers.find((r) => r.id === tx.registerId)
@@ -263,12 +259,13 @@ function RefundModal({ txId, onClose, onDone, refund, adminId }: { txId: string;
 
   const submit = () => {
     if (!count) { toast.error('Select at least one item to refund'); return }
+    if (!saleCustomer && !creditTo) { toast.error('Choose the customer who receives the store credit'); return }
     if (!reason.trim()) { toast.error('Please enter a refund reason'); return }
     const res = refund({
-      transactionId: tx.id, registerId: tx.registerId, userId: adminId, approvedBy: adminId, method, reason: reason.trim(),
+      transactionId: tx.id, registerId: tx.registerId, userId: adminId, approvedBy: adminId, customerId: saleCustomer?.id ?? creditTo, reason: reason.trim(),
       lines: lines.filter((x) => (sel[x.line.id]?.qty ?? 0) > 0).map((x) => ({ lineId: x.line.id, qty: sel[x.line.id]!.qty, restock: sel[x.line.id]!.restock })),
     })
-    if (res.ok && res.transaction) { toast.success(`Refund ${res.transaction.number} for ${money(Math.abs(res.transaction.total))} processed`); onDone(res.transaction.id) }
+    if (res.ok && res.transaction) { toast.success(`Refund ${res.transaction.number}: ${money(Math.abs(res.transaction.total))} added to store credit`); onDone(res.transaction.id) }
     else toast.error(res.message ?? 'Refund failed')
   }
 
@@ -310,12 +307,8 @@ function RefundModal({ txId, onClose, onDone, refund, adminId }: { txId: string;
           </tbody>
         </table>
       </div>
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mt-4">
-        <Field label="Refund method" hint={method === 'store_credit' ? 'Amount will be added to the customer\'s store credit' : undefined}>
-          <Select value={method} onChange={(e) => setMethod(e.target.value as PaymentMethod)}>
-            {Object.entries(PAYMENT_LABELS).map(([k, v]) => <option key={k} value={k} disabled={k === 'store_credit' && !tx.customerId}>{v}{k === 'store_credit' && !tx.customerId ? ' (no customer)' : ''}</option>)}
-          </Select>
-        </Field>
+      <div className="mt-4"><CreditTarget fixed={saleCustomer} value={creditTo} onChange={setCreditTo} amount={total} userId={adminId} /></div>
+      <div className="mt-3">
         <Field label="Reason" required><Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. Faulty on arrival, wrong model, changed mind…" /></Field>
       </div>
       <div className="mt-3 mb-2 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-500 flex items-center gap-2 flex-wrap">

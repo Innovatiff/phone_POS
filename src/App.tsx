@@ -19,6 +19,7 @@ const Suppliers = lazy(() => import('@/pages/admin/Suppliers'))
 const Promotions = lazy(() => import('@/pages/admin/Promotions'))
 const Customers = lazy(() => import('@/pages/admin/Customers'))
 const CustomerDetail = lazy(() => import('@/pages/admin/CustomerDetail'))
+const Invoices = lazy(() => import('@/pages/admin/Invoices'))
 const Repairs = lazy(() => import('@/pages/admin/Repairs'))
 const Staff = lazy(() => import('@/pages/admin/Staff'))
 const Registers = lazy(() => import('@/pages/admin/Registers'))
@@ -28,7 +29,6 @@ const SettingsPage = lazy(() => import('@/pages/admin/Settings'))
 
 const Setup = lazy(() => import('@/pages/Setup'))
 const CashierApp = lazy(() => import('@/pages/cashier/CashierApp'))
-const CustomerDisplay = lazy(() => import('@/pages/display/CustomerDisplay'))
 
 function Loading() {
   return <div className="h-full min-h-[40vh] flex items-center justify-center"><Spinner /></div>
@@ -57,6 +57,7 @@ export default function App() {
             <Route path="promotions" element={<Promotions />} />
             <Route path="customers" element={<Customers />} />
             <Route path="customers/:id" element={<CustomerDetail />} />
+            <Route path="invoices" element={<Invoices />} />
             <Route path="repairs" element={<Repairs />} />
             <Route path="staff" element={<Staff />} />
             <Route path="registers" element={<Registers />} />
@@ -66,8 +67,6 @@ export default function App() {
             <Route path="settings" element={<SettingsPage />} />
           </Route>
           <Route path="/cashier/*" element={<CashierApp />} />
-          <Route path="/display/:registerId" element={<CustomerDisplay />} />
-          <Route path="/display" element={<CustomerDisplay />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
         </CloudGate>

@@ -12,13 +12,14 @@ export const BLANK_SETTINGS: Settings = {
   website: '',
   receiptHeader: 'Thank you for your purchase!',
   receiptFooter: 'Keep this receipt for returns and warranty.',
-  displayIdleMessages: ['Welcome 👋', 'Ask our team about phone protection and repairs'],
-  displayShowPromotions: true,
   openingFloatDefault: 100,
-  numberPrefix: 'INV',
+  numberPrefix: 'TXN',
   nextTransactionNumber: 1,
   nextPONumber: 1,
   nextRepairNumber: 1,
+  nextInvoiceNumber: 1,
+  nextPaymentNumber: 1,
+  invoiceTerms: 'Payments are due every two weeks on the dates shown. The device remains the property of the store until the balance is paid in full. No cash refunds: returns are credited to your store account.',
 }
 
 export const BLANK_CATEGORIES: Category[] = [
@@ -67,8 +68,8 @@ export function buildBlank(): Database {
     purchaseOrders: [],
     repairs: [],
     alerts: [],
-    settings: { ...BLANK_SETTINGS, displayIdleMessages: [...BLANK_SETTINGS.displayIdleMessages] },
+    settings: { ...BLANK_SETTINGS },
     carts: [],
-    displays: registers.map((r) => ({ registerId: r.id, phase: 'idle' as const, updatedAt: now })),
+    invoices: [],
   }
 }

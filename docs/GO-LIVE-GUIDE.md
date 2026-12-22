@@ -63,28 +63,38 @@ The Firebase web keys are not secrets (they identify the project; the security r
 2. The database is empty, so the **setup wizard** opens automatically:
    - Store name, tagline, phone, email, address (printed on receipts).
    - Currency, receipt prefix (for example `TPM` → receipts `TPM-000001`), tax name and rate, whether shelf prices include tax, and the number of registers.
-   - The **owner account**: Olu's name, login email, a password (8+ characters) and a 4–6 digit PIN. This is the administrator; it is a login *inside* the POS and is different from the store account.
+   - The **owner account**: Olu's name, login email, a password (8+ characters) and a 4-digit PIN. This is the administrator; it is a login *inside* the POS and is different from the store account.
 3. Finish → you land in the admin console of an empty store. Everything from here is normal daily use.
 
 ## 5. Load the catalog and staff (10–20 min)
 
-- **Staff**: Admin → Staff → add each cashier with a PIN and the permissions they should have. Add a manager (email + password) if someone other than the owner should use the admin console.
+- **Staff**: Admin → Staff → add each employee with their own **4-digit PIN** and the permissions they should have. The PIN is what they use to open their shift on any register. Add a manager (email + password) if someone other than the owner should use the admin console.
 - **Registers**: Admin → Registers → rename them ("Front counter", "Repair desk") or add more.
 - **Products**: Admin → Catalog → *Add product*, or **Import CSV** from the Lightspeed export (SKU, name, category, price, cost, stock, barcode). Check a few prices after import.
-- **Customers**: Admin → Customers → *Import* from the Lightspeed customer export.
+- **Customers**: Admin → Customers → *Import* from the Lightspeed customer export. Columns: name, phone, email, address **or** farm, notes, tags, storeCredit.
+- **Phones already being paid off**: for each customer who is paying for a device today, open Admin → Invoices & Accounts → *New invoice*, pick the customer and the device, enter what they have already paid as the down payment and the amount of each bi-weekly payment. Their balance and next due date then show on every register.
 - **Opening stock**: if the counts in the import are right, nothing more to do; otherwise Admin → Inventory → adjust.
-- Settings → Receipt: header and footer text; Settings → Customer display: welcome messages.
+- Settings → Receipt: header and footer text. Settings → Invoices: the terms printed at the bottom of every invoice.
 
 ## 6. Connect every device (2 min each)
 
-On each computer, tablet and customer display:
+**Owner's laptop:** open the live site, sign in with the **store account** once, bookmark `/admin`.
 
-1. Open the live site in Chrome, Edge or Safari and sign in with the **store account** once. The sign-in is remembered on that device.
-2. Bookmark the screen the device is for:
-   - Register computer: `/cashier` (cashier signs in with PIN)
-   - Customer-facing screen: `/display/reg_1` (`reg_2`… for other registers). Put the browser in full screen (F11).
-   - Owner's laptop: `/admin`
-3. Receipt printer: Chrome → print the first receipt → choose the thermal printer, no margins, set as default. Enable **Settings → Receipt → Auto-print** on the register computers. Cash drawers connected through the printer open on cash sales automatically with the printer's kick command enabled in the driver.
+**Each register computer** (done once by the admin):
+
+1. Open the live site in Chrome or Edge and sign in with the **store account**. The sign-in is remembered on that computer.
+2. Go to `/cashier`. Optional: click **Install the app** (or the install icon in the address bar) so the register opens in its own window from the desktop.
+3. The screen says **Set up this register**: sign in with the **admin** email and password, then choose which register this computer is (Register 1, Register 2, …). That choice stays on the computer.
+4. From now on the computer shows the PIN pad. To move a computer to another register later: *Change register (admin only)* at the bottom of the PIN screen.
+5. Receipt printer: Chrome → print the first receipt → choose the thermal printer, no margins, set as default. Enable **Settings → Receipt → Auto-print** on the register computers. Invoices, payment receipts, statements and the end-of-day report print on the normal (letter/A4) printer or the default printer of that computer; allow pop-ups for the site so the print window can open. Cash drawers connected through the printer open on cash sales automatically with the printer's kick command enabled in the driver.
+
+### The employee's day
+
+1. **Open**: type the 4-digit PIN, confirm the cash in the drawer, *Open shift*.
+2. **Break or bathroom**: press **Lock** (top right). The register shows "Register locked" and only that employee's PIN opens it again. If they cannot come back, an admin closes the shift from Admin → Registers & Shifts.
+3. **Returns**: Transactions → open the sale → *Refund*. The amount goes to the customer's store credit; the system asks which customer if the sale had none. No money leaves the drawer.
+4. **Phones on payments**: Customers & Invoices → *New customer* (name, phone, address or farm) → *New invoice* → device, down payment, bi-weekly plan → *Save & print invoice*. When the customer comes to pay: *Receive payment* → the receipt prints with the remaining balance and the next due date.
+5. **Close**: Shift → *Close shift* → count every note and coin → *Close shift & print report*. The report of the day prints (sales, money by method, account payments, returns, cash count, difference) and the register goes back to the PIN pad for the next employee.
 
 A device that is lost or stolen: Firebase → Authentication → Users → reset the store account password; every device then has to sign in again.
 
@@ -105,4 +115,6 @@ A device that is lost or stolen: Firebase → Authentication → Users → reset
 | "Email/password sign-in is not enabled" | Step 1.4 was skipped. |
 | Connect screen says unauthorized domain | Add the site domain under Firebase → Authentication → Settings → Authorized domains. |
 | Two registers printed the same receipt number | Both sold within the same second while one was offline; the system skips used numbers once it reconnects. Harmless, but tell the provider if it repeats. |
+| Invoice or report does not print | The browser blocked the pop-up. Click the blocked pop-up icon in the address bar → *Always allow* for the site, then use the Print button again. |
+| "Locked. Only … can open this register" | Another employee's shift is still open on that computer. They unlock with their PIN, or an admin force-closes it in Admin → Registers & Shifts. |
 | A device shows older data | Reload the page; if it persists, Settings → Data → Disconnect, then sign in again. |

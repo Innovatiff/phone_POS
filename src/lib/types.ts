@@ -96,14 +96,16 @@ export interface Customer {
   phone: string
   email?: string
   notes?: string
-  loyaltyPoints: number
+  /** Credit the store owes the customer. Returns are paid into it; it is never paid out as money. */
   storeCredit: number
   totalSpent: number
   visits: number
   tags: string[]
   createdAt: string
   lastVisitAt?: string
+  /** A customer is located by an address OR a farm name, never both. */
   address?: string
+  farm?: string
   birthday?: string
 }
 
@@ -146,6 +148,14 @@ export interface Shift {
   cashSales: number
   cardSales: number
   otherSales: number
+  /** Number of each note/coin counted at close, keyed by face value ("20", "0.25"). */
+  closingDenominations?: Record<string, number>
+  /** Payments received on customer invoices (phones on account) during this shift. */
+  invoicePayments?: number
+  invoicePaymentsCount?: number
+  invoiceCash?: number
+  invoiceCard?: number
+  invoiceOther?: number
 }
 
 export interface LineDiscount {
@@ -240,8 +250,6 @@ export interface Transaction {
   note?: string
   createdAt: string
   refundOf?: ID
-  loyaltyEarned: number
-  loyaltyRedeemed: number
   costTotal: number
   voidedAt?: string
   voidReason?: string
@@ -402,33 +410,78 @@ export interface Settings {
   taxInclusive: boolean
   receiptHeader: string
   receiptFooter: string
-  loyaltyPointsPerCurrency: number // points earned per 1 currency unit
-  loyaltyPointValue: number // value of one point in currency
   lowStockDefault: number
   cashierMaxDiscountPercent: number
   requireManagerForRefund: boolean
   requireManagerForVoid: boolean
   largeRefundThreshold: number
   largeDiscountThreshold: number
-  displayIdleMessages: string[]
-  displayShowPromotions: boolean
-  displayAccent: string
   autoPrintReceipt: boolean
   openingFloatDefault: number
   numberPrefix: string
   nextTransactionNumber: number
   nextPONumber: number
   nextRepairNumber: number
+  nextInvoiceNumber: number
+  nextPaymentNumber: number
+  /** Text printed at the bottom of customer invoices (payment terms). */
+  invoiceTerms: string
 }
 
-export type DisplayPhase = 'idle' | 'cart' | 'payment' | 'complete'
+// ─── Customer invoices (phones and tablets on account) ──────────────────────
+export type InvoiceStatus = 'open' | 'paid' | 'void'
+export type PlanFrequency = 'weekly' | 'biweekly' | 'monthly'
 
-export interface DisplayState {
-  registerId: ID
-  phase: DisplayPhase
-  transactionId?: ID
-  message?: string
-  updatedAt: string
+export interface InvoiceItem {
+  id: ID
+  productId?: ID
+  description: string
+  /** IMEI or serial number of the device handed over */
+  serial?: string
+  qty: number
+  unitPrice: number
+  taxable: boolean
+}
+
+export interface InvoicePayment {
+  id: ID
+  number: string // PAY-0001
+  /** 'down' = paid when the invoice was created, 'installment' = later payment */
+  kind: 'down' | 'installment'
+  amount: number
+  method: PaymentMethod
+  reference?: string
+  note?: string
+  userId: ID
+  registerId?: ID
+  shiftId?: ID
+  createdAt: string
+}
+
+export interface Invoice {
+  id: ID
+  number: string // INV-0001
+  customerId: ID
+  status: InvoiceStatus
+  items: InvoiceItem[]
+  subtotal: number
+  tax: number
+  total: number
+  payments: InvoicePayment[]
+  paid: number
+  balance: number
+  frequency: PlanFrequency
+  /** Amount the customer pays every period */
+  installment: number
+  /** Date (YYYY-MM-DD) of the first scheduled payment */
+  firstDueAt: string
+  notes?: string
+  userId: ID
+  registerId?: ID
+  createdAt: string
+  paidAt?: string
+  voidedAt?: string
+  voidReason?: string
 }
 
 export interface Database {
@@ -453,5 +506,5 @@ export interface Database {
   alerts: Alert[]
   settings: Settings
   carts: Cart[] // active + held carts (one active per register, many held)
-  displays: DisplayState[]
+  invoices: Invoice[]
 }

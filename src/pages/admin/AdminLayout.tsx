@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react'
 import { NavLink, Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import {
   LayoutDashboard, BarChart3, Receipt, Bell, Package, Users, PieChart, Settings, Boxes, UserCog, Monitor, Activity,
-  Tag, Wrench, Truck, ClipboardList, LogOut, Search, ChevronRight, Smartphone, ExternalLink, Menu, X, type LucideIcon,
+  Tag, Wrench, Truck, ClipboardList, FileText, LogOut, Search, ChevronRight, Smartphone, ExternalLink, Menu, X, type LucideIcon,
 } from 'lucide-react'
 import { useDB } from '@/store/db'
 import { useAdminUser, useSession } from '@/store/session'
@@ -20,6 +20,7 @@ const NAV: Array<{ to: string; label: string; icon: LucideIcon; group?: string }
   { to: '/admin/suppliers', label: 'Suppliers', icon: Truck },
   { to: '/admin/promotions', label: 'Promotions', icon: Tag },
   { to: '/admin/customers', label: 'Customers', icon: Users },
+  { to: '/admin/invoices', label: 'Invoices & Accounts', icon: FileText },
   { to: '/admin/repairs', label: 'Repairs', icon: Wrench },
   { to: '/admin/staff', label: 'Staff', icon: UserCog },
   { to: '/admin/registers', label: 'Registers & Shifts', icon: Monitor },

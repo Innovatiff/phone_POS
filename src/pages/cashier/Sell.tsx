@@ -2,12 +2,12 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import {
   ScanBarcode, X, Minus, Plus, UserPlus, User as UserIcon, Percent, StickyNote, PauseCircle, Trash2, CreditCard, Banknote, Smartphone, Wallet, Landmark, Split,
-  Check, Printer, Mail, RotateCcw, Tag, Zap, ChevronRight, Star, Hash, Sparkles, Search,
+  Check, Printer, Mail, RotateCcw, Tag, Zap, ChevronRight, Hash, Sparkles, Search,
 } from 'lucide-react'
 import type { Cart, CartLine, Customer, LineDiscount, Payment, PaymentMethod, Product, Transaction } from '@/lib/types'
 import { useDB } from '@/store/db'
 import { hasPerm, useCashierUser, useSession } from '@/store/session'
-import { Avatar, Badge, Drawer, EmptyState, Field, Input, Kbd, Modal, Segmented, Select, Textarea, Toggle, confirm, toast } from '@/components/ui'
+import { Avatar, Badge, Drawer, EmptyState, Field, Input, Kbd, Modal, Segmented, Select, Textarea, confirm, toast } from '@/components/ui'
 import { Receipt, printReceipt } from '@/components/Receipt'
 import { calcCart, quickCashOptions, PAYMENT_LABELS, type CartTotals } from '@/lib/pos'
 import { ago, cx, money, round2 } from '@/lib/utils'
@@ -19,7 +19,7 @@ export default function Sell() {
   const user = useCashierUser()!
   const registerId = useSession((s) => s.registerId)!
   const db = useDB((s) => s.db)
-  const { addToCart, updateLine, removeLine, setCartDiscount, setCartCustomer, setCartPromo, setCartNote, clearCart, holdCart, recallCart, deleteHeldCart, setDisplay } = useDB.getState()
+  const { addToCart, updateLine, removeLine, setCartDiscount, setCartCustomer, setCartPromo, setCartNote, clearCart, holdCart, recallCart, deleteHeldCart } = useDB.getState()
   const settings = db.settings
   const [params, setParams] = useSearchParams()
 
@@ -113,16 +113,13 @@ export default function Sell() {
   const openPayment = useCallback(() => {
     if (!lines.length) { toast.info('Add items to the cart first'); return }
     setPayOpen(true)
-    setDisplay(registerId, 'payment')
-  }, [lines.length, registerId, setDisplay])
+  }, [lines.length])
   const cancelPayment = () => {
     setPayOpen(false)
-    setDisplay(registerId, lines.length ? 'cart' : 'idle')
     searchRef.current?.focus()
   }
   const finishSale = () => {
     setPayOpen(false)
-    setDisplay(registerId, 'idle')
     setApprovedBy(undefined)
     searchRef.current?.focus()
   }
@@ -232,7 +229,7 @@ export default function Sell() {
               <Avatar name={customer.name} color="#7c3aed" size={36} />
               <div className="min-w-0 flex-1">
                 <div className="font-semibold text-slate-900 truncate">{customer.name}</div>
-                <div className="text-[11px] text-slate-500 flex items-center gap-2"><span className="inline-flex items-center gap-0.5"><Star size={11} className="text-amber-500" /> {customer.loyaltyPoints.toLocaleString()} pts</span>{customer.storeCredit > 0 && <span className="inline-flex items-center gap-0.5 text-emerald-600 font-medium"><Wallet size={11} /> {money(customer.storeCredit)} credit</span>}</div>
+                <div className="text-[11px] text-slate-500 flex items-center gap-2"><span>{customer.phone || 'No phone'}</span>{customer.storeCredit > 0 && <span className="inline-flex items-center gap-0.5 text-emerald-600 font-medium"><Wallet size={11} /> {money(customer.storeCredit)} credit</span>}</div>
               </div>
               <button className="btn-ghost !px-2" onClick={() => setCustomerOpen(true)} title="Change customer"><UserIcon size={15} /></button>
               <button className="btn-ghost !px-2 text-slate-400 hover:text-red-600" onClick={() => setCartCustomer(registerId, undefined)} title="Remove customer"><X size={15} /></button>
@@ -532,7 +529,6 @@ function CustomerPicker({ open, onClose, onPick }: { open: boolean; onClose: () 
                     <div className="text-xs text-slate-500">{c.phone}{c.email ? ` · ${c.email}` : ''}</div>
                   </div>
                   <div className="text-right text-xs text-slate-500 shrink-0">
-                    <div className="inline-flex items-center gap-0.5"><Star size={11} className="text-amber-500" /> {c.loyaltyPoints.toLocaleString()}</div>
                     {c.storeCredit > 0 && <div className="text-emerald-600 font-medium">{money(c.storeCredit)} credit</div>}
                   </div>
                   <ChevronRight size={16} className="text-slate-300" />
@@ -594,7 +590,7 @@ function CartDiscountModal({ open, onClose, current, subtotal, onApply }: { open
         <div className="grid grid-cols-4 gap-2">
           {[5, 10, 15, 20].map((v) => <button key={v} type="button" className={cx('rounded-lg border py-2 text-sm font-semibold', type === 'percent' && n === v ? 'border-brand-600 bg-brand-50 text-brand-700' : 'border-slate-200 hover:bg-slate-50')} onClick={() => { setType('percent'); setValue(String(v)) }}>{v}%</button>)}
         </div>
-        <Field label="Reason (optional)"><Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Price match, loyalty, damaged box…" /></Field>
+        <Field label="Reason (optional)"><Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Price match, bundle deal, damaged box…" /></Field>
         {n > 0 && <div className={cx('rounded-lg px-3 py-2 text-sm', needs ? 'bg-amber-50 text-amber-700' : 'bg-emerald-50 text-emerald-700')}>−{money(amount)} ({pct.toFixed(1)}%){needs ? ' · manager approval will be requested' : ''}</div>}
       </div>
     </Modal>
@@ -641,16 +637,12 @@ function PaymentModal({ cart, totals, customer, registerId, approvedBy, discount
   const [tendered, setTendered] = useState('')
   const [last4, setLast4] = useState('')
   const [reference, setReference] = useState('')
-  const [redeem, setRedeem] = useState(false)
   const [splits, setSplits] = useState<SplitRow[]>([])
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<Transaction | undefined>()
 
   const hasCredit = !!customer && customer.storeCredit > 0
-  const maxRedeem = customer ? Math.min(customer.loyaltyPoints, Math.floor(totals.total / Math.max(settings.loyaltyPointValue, 0.0001))) : 0
-  const redeemPoints = redeem ? maxRedeem : 0
-  const redeemValue = round2(redeemPoints * settings.loyaltyPointValue)
-  const due = round2(Math.max(0, totals.total - redeemValue))
+  const due = round2(Math.max(0, totals.total))
   const tenderedNum = tendered === '' ? due : parseAmount(tendered)
   const change = round2(Math.max(0, tenderedNum - due))
   const cashShort = tenderedNum + 0.005 < due
@@ -705,7 +697,7 @@ function PaymentModal({ cart, totals, customer, registerId, approvedBy, discount
       approver = m.id
     }
     setBusy(true)
-    const res = checkout({ registerId, userId: user.id, payments, note: cart?.note, redeemPoints, approvedBy: approver })
+    const res = checkout({ registerId, userId: user.id, payments, note: cart?.note, approvedBy: approver })
     setBusy(false)
     if (!res.ok || !res.transaction) { toast.error(res.message ?? 'Checkout failed'); beep(220, 200); return }
     setResult(res.transaction)
@@ -721,7 +713,7 @@ function PaymentModal({ cart, totals, customer, registerId, approvedBy, discount
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [result, mode, tendered, last4, reference, redeem, splits, busy])
+  }, [result, mode, tendered, last4, reference, splits, busy])
 
   if (result) {
     return (
@@ -736,7 +728,6 @@ function PaymentModal({ cart, totals, customer, registerId, approvedBy, discount
               <div className="text-[52px] leading-none font-bold text-emerald-600 tabular-nums mt-1">{money(result.change)}</div>
             </div>
           )}
-          {result.loyaltyEarned > 0 && <div className="mt-3 text-sm text-amber-600 inline-flex items-center gap-1"><Star size={14} /> {customer?.name.split(' ')[0]} earned {result.loyaltyEarned} points</div>}
           <div className="mt-5 max-h-[38vh] overflow-y-auto w-full flex justify-center"><Receipt tx={result} compact /></div>
           <div className="mt-5 flex flex-wrap justify-center gap-2 w-full">
             <button className="btn-secondary" onClick={printReceipt}><Printer size={15} /> Print</button>
@@ -837,14 +828,8 @@ function PaymentModal({ cart, totals, customer, registerId, approvedBy, discount
             <Row label="Subtotal" value={money(totals.subtotal)} />
             {totals.discountTotal > 0 && <Row label="Discounts" value={`−${money(totals.discountTotal)}`} className="text-emerald-600" />}
             <Row label={settings.taxName} value={money(totals.tax)} />
-            {redeemValue > 0 && <Row label={`${redeemPoints} points`} value={`−${money(redeemValue)}`} className="text-amber-600" />}
             <div className="flex items-center justify-between font-semibold text-slate-900 pt-1 border-t border-slate-200"><span>Total</span><span className="tabular-nums">{money(totals.total)}</span></div>
           </div>
-          {customer && maxRedeem > 0 && (
-            <div className="mt-4 rounded-xl bg-white border border-amber-200 p-3">
-              <Toggle checked={redeem} onChange={setRedeem} label={<span className="text-sm">Redeem <b>{maxRedeem.toLocaleString()}</b> points <span className="text-slate-500">(= {money(round2(maxRedeem * settings.loyaltyPointValue))})</span></span>} />
-            </div>
-          )}
           {discountNeedsManager(user, discountPct, settings) && !approvedBy && <div className="mt-3 text-[11px] text-amber-700 bg-amber-50 rounded-lg px-2.5 py-1.5">Manager PIN will be requested ({discountPct.toFixed(0)}% discount)</div>}
           <div className="flex-1" />
           <button className="btn-success w-full h-14 text-lg rounded-xl mt-4" disabled={busy || (mode === 'cash' && cashShort) || (mode === 'split' && remaining > 0.005) || (mode === 'store_credit' && (!customer || customer.storeCredit + 0.005 < due))} onClick={confirmPay}>

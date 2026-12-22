@@ -3,11 +3,11 @@ import { useNavigate } from 'react-router-dom'
 import { Users, UserPlus, Repeat, Wallet, Download, Upload, Plus, Star, Briefcase, Tag } from 'lucide-react'
 import { useDB } from '@/store/db'
 import { useAdminUser } from '@/store/session'
-import { Avatar, Badge, DataTable, Drawer, EmptyState, Field, Input, PageHeader, SearchInput, Select, StatCard, Textarea, toast, type Column } from '@/components/ui'
+import { Avatar, Badge, DataTable, Drawer, EmptyState, Field, Input, PageHeader, SearchInput, Segmented, Select, StatCard, Textarea, toast, type Column } from '@/components/ui'
 import { ago, downloadFile, fmtDate, money, toCSV, parseCSV, cx, round2 } from '@/lib/utils'
 import type { Customer } from '@/lib/types'
 
-type SortKey = 'recent' | 'spent' | 'visits' | 'name' | 'points'
+type SortKey = 'recent' | 'spent' | 'visits' | 'name' | 'owed'
 
 const TAG_TONE: Record<string, 'purple' | 'blue' | 'amber' | 'green' | 'slate'> = { vip: 'purple', business: 'blue', wholesale: 'amber', staff: 'green' }
 
@@ -26,7 +26,7 @@ export function TagBadges({ tags }: { tags: string[] }) {
   )
 }
 
-export interface CustomerFormValue { name: string; phone: string; email: string; address: string; birthday: string; notes: string; tags: string }
+export interface CustomerFormValue { name: string; phone: string; email: string; placeKind: 'address' | 'farm'; place: string; notes: string; tags: string }
 export function CustomerForm({ value, onChange }: { value: CustomerFormValue; onChange: (v: CustomerFormValue) => void }) {
   const set = (k: keyof CustomerFormValue, v: string) => onChange({ ...value, [k]: v })
   return (
@@ -34,17 +34,23 @@ export function CustomerForm({ value, onChange }: { value: CustomerFormValue; on
       <Field label="Full name" required className="sm:col-span-2"><Input value={value.name} onChange={(e) => set('name', e.target.value)} placeholder="Jane Doe" autoFocus /></Field>
       <Field label="Phone" required><Input value={value.phone} onChange={(e) => set('phone', e.target.value)} placeholder="+1 555 000 0000" /></Field>
       <Field label="Email"><Input type="email" value={value.email} onChange={(e) => set('email', e.target.value)} placeholder="jane@example.com" /></Field>
-      <Field label="Address" className="sm:col-span-2"><Input value={value.address} onChange={(e) => set('address', e.target.value)} placeholder="Street, city" /></Field>
-      <Field label="Birthday"><Input type="date" value={value.birthday} onChange={(e) => set('birthday', e.target.value)} /></Field>
-      <Field label="Tags" hint="Comma separated, e.g. vip, business"><Input value={value.tags} onChange={(e) => set('tags', e.target.value)} placeholder="vip, business" /></Field>
+      <div className="sm:col-span-2">
+        <div className="flex items-center justify-between mb-1">
+          <span className="label !mb-0">{value.placeKind === 'farm' ? 'Farm' : 'Address'}</span>
+          <Segmented value={value.placeKind} onChange={(k) => onChange({ ...value, placeKind: k })} options={[{ value: 'address', label: 'Address' }, { value: 'farm', label: 'Farm' }]} />
+        </div>
+        <Input value={value.place} onChange={(e) => set('place', e.target.value)} placeholder={value.placeKind === 'farm' ? 'Farm name' : 'Street, city'} aria-label={value.placeKind === 'farm' ? 'Farm' : 'Address'} />
+        <div className="text-[11px] text-slate-400 mt-1">A customer has an address or a farm. Only one is saved.</div>
+      </div>
+      <Field label="Tags" hint="Comma separated, e.g. vip, business" className="sm:col-span-2"><Input value={value.tags} onChange={(e) => set('tags', e.target.value)} placeholder="vip, business" /></Field>
       <Field label="Notes" className="sm:col-span-2"><Textarea value={value.notes} onChange={(e) => set('notes', e.target.value)} placeholder="Preferences, history, anything useful for staff" /></Field>
     </div>
   )
 }
-export const emptyCustomerForm = (): CustomerFormValue => ({ name: '', phone: '', email: '', address: '', birthday: '', notes: '', tags: '' })
-export const customerToForm = (c: Customer): CustomerFormValue => ({ name: c.name, phone: c.phone, email: c.email ?? '', address: c.address ?? '', birthday: c.birthday ?? '', notes: c.notes ?? '', tags: c.tags.join(', ') })
+export const emptyCustomerForm = (): CustomerFormValue => ({ name: '', phone: '', email: '', placeKind: 'address', place: '', notes: '', tags: '' })
+export const customerToForm = (c: Customer): CustomerFormValue => ({ name: c.name, phone: c.phone, email: c.email ?? '', placeKind: c.farm ? 'farm' : 'address', place: c.farm ?? c.address ?? '', notes: c.notes ?? '', tags: c.tags.join(', ') })
 export const formToCustomer = (f: CustomerFormValue): Partial<Customer> => ({
-  name: f.name.trim(), phone: f.phone.trim(), email: f.email.trim() || undefined, address: f.address.trim() || undefined, birthday: f.birthday || undefined, notes: f.notes.trim() || undefined,
+  name: f.name.trim(), phone: f.phone.trim(), email: f.email.trim() || undefined, address: f.placeKind === 'address' ? f.place.trim() || undefined : undefined, farm: f.placeKind === 'farm' ? f.place.trim() || undefined : undefined, notes: f.notes.trim() || undefined,
   tags: f.tags.split(',').map((t) => t.trim().toLowerCase()).filter(Boolean),
 })
 
@@ -75,6 +81,8 @@ export default function Customers() {
     return { total, newThisMonth, repeatRate, avgSpend, weeks, visitsWeeks }
   }, [customers, transactions, monthStart])
 
+  const invoices = useDB((s) => s.db.invoices)
+  const owed = useMemo(() => { const m = new Map<string, number>(); invoices.filter((i) => i.status === 'open').forEach((i) => m.set(i.customerId, round2((m.get(i.customerId) ?? 0) + i.balance))); return m }, [invoices])
   const allTags = useMemo(() => Array.from(new Set(customers.flatMap((c) => c.tags))).sort(), [customers])
 
   const rows = useMemo(() => {
@@ -82,16 +90,16 @@ export default function Customers() {
     let list = customers.filter((c) => {
       if (tag !== 'all' && !c.tags.includes(tag)) return false
       if (!term) return true
-      return c.name.toLowerCase().includes(term) || c.phone.replace(/\s/g, '').includes(term.replace(/\s/g, '')) || (c.email ?? '').toLowerCase().includes(term)
+      return c.name.toLowerCase().includes(term) || c.phone.replace(/\s/g, '').includes(term.replace(/\s/g, '')) || (c.email ?? '').toLowerCase().includes(term) || (c.farm ?? '').toLowerCase().includes(term) || (c.address ?? '').toLowerCase().includes(term)
     })
     const byRecent = (a: Customer, b: Customer) => (b.lastVisitAt ?? b.createdAt).localeCompare(a.lastVisitAt ?? a.createdAt)
-    list = [...list].sort(sort === 'recent' ? byRecent : sort === 'spent' ? (a, b) => b.totalSpent - a.totalSpent : sort === 'visits' ? (a, b) => b.visits - a.visits : sort === 'points' ? (a, b) => b.loyaltyPoints - a.loyaltyPoints : (a, b) => a.name.localeCompare(b.name))
+    list = [...list].sort(sort === 'recent' ? byRecent : sort === 'spent' ? (a, b) => b.totalSpent - a.totalSpent : sort === 'visits' ? (a, b) => b.visits - a.visits : sort === 'owed' ? (a, b) => (owed.get(b.id) ?? 0) - (owed.get(a.id) ?? 0) : (a, b) => a.name.localeCompare(b.name))
     return list
-  }, [customers, q, tag, sort])
+  }, [customers, q, tag, sort, owed])
 
   const fileRef = useRef<HTMLInputElement>(null)
   // Columns (header names, any order, case-insensitive): name, phone, email, notes, address, birthday,
-  // tags (separated by |), loyaltyPoints, storeCredit. Existing customers are matched by phone, then email.
+  // farm, tags (separated by |), storeCredit. A row with both a farm and an address keeps the farm. Existing customers are matched by phone, then email.
   const importCSV = async (file: File) => {
     const text = await file.text()
     const rows = parseCSV(text)
@@ -109,10 +117,10 @@ export default function Customers() {
       if (phone) patch.phone = phone
       if (email) patch.email = email
       const notes = get(r, 'notes', 'note'); if (notes) patch.notes = notes
-      const address = get(r, 'address'); if (address) patch.address = address
-      const birthday = get(r, 'birthday', 'birthdate', 'dob'); if (birthday) patch.birthday = birthday
+      const farm = get(r, 'farm', 'farmname')
+      const address = get(r, 'address')
+      if (farm) { patch.farm = farm; patch.address = undefined } else if (address) { patch.address = address; patch.farm = undefined }
       const tags = get(r, 'tags', 'tag'); if (tags) patch.tags = tags.split(/[|;,]/).map((t) => t.trim().toLowerCase()).filter(Boolean)
-      const pts = get(r, 'loyaltypoints', 'points'); if (pts !== '') patch.loyaltyPoints = Math.max(0, Math.round(Number(pts) || 0))
       const credit = get(r, 'storecredit', 'credit', 'balance'); if (credit !== '') patch.storeCredit = round2(Number(credit) || 0)
       if (existing) { upsertCustomer({ ...patch, id: existing.id }, admin.id); updated++ } else { upsertCustomer(patch, admin.id); created++ }
     }
@@ -121,7 +129,7 @@ export default function Customers() {
 
   const exportCSV = () => {
     downloadFile(`customers-${new Date().toISOString().slice(0, 10)}.csv`, toCSV(rows.map((c) => ({
-      id: c.id, name: c.name, phone: c.phone, email: c.email ?? '', tags: c.tags.join('|'), visits: c.visits, totalSpent: c.totalSpent, loyaltyPoints: c.loyaltyPoints, storeCredit: c.storeCredit, lastVisit: c.lastVisitAt ?? '', createdAt: c.createdAt, address: c.address ?? '', birthday: c.birthday ?? '',
+      id: c.id, name: c.name, phone: c.phone, email: c.email ?? '', tags: c.tags.join('|'), visits: c.visits, totalSpent: c.totalSpent, storeCredit: c.storeCredit, owedOnAccount: owed.get(c.id) ?? 0, lastVisit: c.lastVisitAt ?? '', createdAt: c.createdAt, address: c.address ?? '', farm: c.farm ?? '',
     }))), 'text/csv')
     toast.success(`Exported ${rows.length} customers`)
   }
@@ -147,17 +155,17 @@ export default function Customers() {
       </div>
     ) },
     { key: 'phone', header: 'Phone', sortValue: (c) => c.phone, render: (c) => <span className="tabular-nums text-slate-700">{c.phone || '—'}</span> },
-    { key: 'email', header: 'Email', sortValue: (c) => c.email ?? '', render: (c) => <span className="text-slate-500 truncate block max-w-[220px]">{c.email ?? '—'}</span> },
+    { key: 'place', header: 'Address / farm', sortValue: (c) => c.farm ?? c.address ?? '', render: (c) => c.farm ? <span className="text-slate-600 truncate block max-w-[200px]"><Badge tone="green">Farm</Badge> {c.farm}</span> : <span className="text-slate-500 truncate block max-w-[200px]">{c.address ?? '—'}</span> },
     { key: 'visits', header: 'Visits', align: 'right', sortValue: (c) => c.visits, render: (c) => <span className="tabular-nums font-medium">{c.visits}</span> },
     { key: 'spent', header: 'Total spent', align: 'right', sortValue: (c) => c.totalSpent, render: (c) => <span className="tabular-nums font-semibold text-slate-800">{money(c.totalSpent)}</span> },
-    { key: 'points', header: 'Points', align: 'right', sortValue: (c) => c.loyaltyPoints, render: (c) => <span className="tabular-nums text-violet-700 font-medium">{c.loyaltyPoints.toLocaleString()}</span> },
+    { key: 'owed', header: 'Owed on account', align: 'right', sortValue: (c) => owed.get(c.id) ?? 0, render: (c) => (owed.get(c.id) ?? 0) > 0 ? <span className="tabular-nums font-semibold text-amber-700">{money(owed.get(c.id) ?? 0)}</span> : <span className="text-slate-300">—</span> },
     { key: 'credit', header: 'Store credit', align: 'right', sortValue: (c) => c.storeCredit, render: (c) => c.storeCredit > 0 ? <Badge tone="green">{money(c.storeCredit)}</Badge> : <span className="text-slate-300">—</span> },
     { key: 'last', header: 'Last visit', sortValue: (c) => c.lastVisitAt ?? '', render: (c) => <span className="text-slate-500 whitespace-nowrap">{c.lastVisitAt ? ago(c.lastVisitAt) : 'Never'}</span> },
   ]
 
   return (
     <div>
-      <PageHeader title="Customers" subtitle={`${customers.length} customers · CRM, loyalty and store credit`} actions={<>
+      <PageHeader title="Customers" subtitle={`${customers.length} customers · accounts, invoices and store credit`} actions={<>
         <input ref={fileRef} type="file" accept=".csv,text/csv" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) void importCSV(f); e.target.value = '' }} />
         <button className="btn-secondary" onClick={() => fileRef.current?.click()}><Upload size={15} /> Import CSV</button>
         <button className="btn-secondary" onClick={exportCSV}><Download size={15} /> Export CSV</button>
@@ -173,7 +181,7 @@ export default function Customers() {
 
       <div className="card p-5">
         <div className="flex flex-wrap items-center gap-3 mb-4">
-          <SearchInput value={q} onChange={setQ} placeholder="Search name, phone or email…" className="w-full sm:w-80" />
+          <SearchInput value={q} onChange={setQ} placeholder="Search name, phone, farm or address…" className="w-full sm:w-80" />
           <div className="flex items-center gap-2">
             <Tag size={14} className="text-slate-400" />
             <Select value={tag} onChange={(e) => setTag(e.target.value)} className="!w-40">
@@ -185,7 +193,7 @@ export default function Customers() {
             <option value="recent">Most recent visit</option>
             <option value="spent">Highest spend</option>
             <option value="visits">Most visits</option>
-            <option value="points">Most points</option>
+            <option value="owed">Owes the most</option>
             <option value="name">Name A–Z</option>
           </Select>
           <div className="flex-1" />
@@ -199,7 +207,7 @@ export default function Customers() {
         <button className="btn-primary" onClick={save}>Create customer</button>
       </>}>
         <CustomerForm value={form} onChange={setForm} />
-        <div className={cx('mt-4 rounded-lg bg-slate-50 border border-slate-100 p-3 text-xs text-slate-500')}>New customers start with 0 loyalty points and no store credit. Both can be adjusted from the customer's profile.</div>
+        <div className={cx('mt-4 rounded-lg bg-slate-50 border border-slate-100 p-3 text-xs text-slate-500')}>New customers start with no store credit. Returns are credited to the customer, never paid back as money. Phones on payments are added from the cashier portal or Invoices & Accounts.</div>
       </Drawer>
     </div>
   )

@@ -24,7 +24,7 @@ const REPORTS: ReportDef[] = [
   { id: 'inventory', title: 'Inventory valuation', description: 'Stock on hand at cost and retail value', icon: Boxes, color: '#059669', ranged: false, group: 'Inventory' },
   { id: 'lowstock', title: 'Low stock', description: 'Products at or below their reorder threshold', icon: AlertTriangle, color: '#f97316', ranged: false, group: 'Inventory' },
   { id: 'movements', title: 'Stock movements', description: 'Every unit in and out: sales, refunds, purchases, adjustments', icon: ArrowLeftRight, color: '#4f46e5', ranged: true, group: 'Inventory' },
-  { id: 'customers', title: 'Customer purchases', description: 'Spend, visits and loyalty per customer', icon: UserCheck, color: '#0891b2', ranged: true, group: 'People & finance' },
+  { id: 'customers', title: 'Customer purchases', description: 'Spend, visits and store credit per customer', icon: UserCheck, color: '#0891b2', ranged: true, group: 'People & finance' },
   { id: 'tax', title: 'Tax report', description: 'Taxable vs exempt sales and tax collected per day', icon: Landmark, color: '#64748b', ranged: true, group: 'People & finance' },
   { id: 'repairs', title: 'Repairs', description: 'Repair tickets, status, estimates and deposits', icon: Wrench, color: '#2563eb', ranged: false, group: 'People & finance' },
 ]
@@ -185,11 +185,11 @@ function buildReport(id: ReportId, db: Database, from: string, to: string): Repo
         const spent = round2(s.reduce((a, t) => a + t.total, 0))
         const refunded = round2(r.reduce((a, t) => a + Math.abs(t.total), 0))
         const last = [...s].sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0]
-        return { customer: c.name, phone: c.phone, email: c.email ?? '', orders: s.length, items: s.reduce((a, t) => a + t.lines.reduce((b, l) => b + l.qty, 0), 0), spent, refunds: refunded, net: round2(spent - refunded), avg: s.length ? round2(spent / s.length) : 0, lastPurchase: last?.createdAt ?? '', lifetime: c.totalSpent, points: c.loyaltyPoints, credit: c.storeCredit }
+        return { customer: c.name, phone: c.phone, email: c.email ?? '', orders: s.length, items: s.reduce((a, t) => a + t.lines.reduce((b, l) => b + l.qty, 0), 0), spent, refunds: refunded, net: round2(spent - refunded), avg: s.length ? round2(spent / s.length) : 0, lastPurchase: last?.createdAt ?? '', lifetime: c.totalSpent, credit: c.storeCredit }
       }).filter((r) => r.orders || r.refunds).sort((a, b) => b.net - a.net)
       return { columns: [
         { key: 'customer', header: 'Customer', total: 'label' }, { key: 'phone', header: 'Phone' }, { key: 'orders', header: 'Orders', fmt: 'int', total: 'sum' }, { key: 'items', header: 'Items', fmt: 'int', total: 'sum' }, { key: 'spent', header: 'Spent', fmt: 'money', total: 'sum' }, { key: 'refunds', header: 'Refunds', fmt: 'money', total: 'sum' },
-        { key: 'net', header: 'Net', fmt: 'money', total: 'sum' }, { key: 'avg', header: 'Avg order', fmt: 'money', total: 'avg' }, { key: 'lastPurchase', header: 'Last purchase', fmt: 'date' }, { key: 'lifetime', header: 'Lifetime spend', fmt: 'money', total: 'sum' }, { key: 'points', header: 'Points', fmt: 'int', total: 'sum' }, { key: 'credit', header: 'Store credit', fmt: 'money', total: 'sum' },
+        { key: 'net', header: 'Net', fmt: 'money', total: 'sum' }, { key: 'avg', header: 'Avg order', fmt: 'money', total: 'avg' }, { key: 'lastPurchase', header: 'Last purchase', fmt: 'date' }, { key: 'lifetime', header: 'Lifetime spend', fmt: 'money', total: 'sum' }, { key: 'credit', header: 'Store credit', fmt: 'money', total: 'sum' },
       ], rows }
     }
     case 'tax': {

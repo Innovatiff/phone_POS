@@ -19,7 +19,7 @@ export default function Setup() {
   const [step, setStep] = useState<Step>(0)
   const [f, setF] = useState({
     storeName: '', tagline: 'Phones · Accessories · Repairs', address: '', phone: '', email: '',
-    currency: 'USD', taxName: 'Sales Tax', taxRate: '0', taxInclusive: false, numberPrefix: 'INV', registers: '2',
+    currency: 'USD', taxName: 'Sales Tax', taxRate: '0', taxInclusive: false, numberPrefix: 'TXN', registers: '2',
     ownerName: '', ownerEmail: '', password: '', password2: '', pin: '',
   })
   const set = <K extends keyof typeof f>(k: K, v: (typeof f)[K]) => setF((x) => ({ ...x, [k]: v }))
@@ -33,7 +33,7 @@ export default function Setup() {
     if (s === 1) {
       const rate = Number(f.taxRate)
       if (Number.isNaN(rate) || rate < 0 || rate > 100) return 'Tax rate must be between 0 and 100'
-      if (!f.numberPrefix.trim()) return 'Enter a receipt number prefix (for example INV)'
+      if (!f.numberPrefix.trim()) return 'Enter a receipt number prefix (for example TXN)'
       const regs = Number(f.registers)
       if (!Number.isInteger(regs) || regs < 1 || regs > 6) return 'Choose between 1 and 6 registers'
       return null
@@ -42,8 +42,8 @@ export default function Setup() {
     if (!/^\S+@\S+\.\S+$/.test(f.ownerEmail.trim())) return 'Enter a valid email address'
     if (f.password.length < 8) return 'Password must be at least 8 characters'
     if (f.password !== f.password2) return 'Passwords do not match'
-    if (!/^\d{4,6}$/.test(f.pin)) return 'PIN must be 4 to 6 digits'
-    if (/^(\d)\1+$/.test(f.pin) || ['1234', '123456', '0000'].includes(f.pin)) return 'Choose a less obvious PIN'
+    if (!/^\d{4}$/.test(f.pin)) return 'The PIN must be exactly 4 digits'
+    if (/^(\d)\1+$/.test(f.pin) || ['1234', '4321', '0000'].includes(f.pin)) return 'Choose a less obvious PIN'
     return null
   }
   const next = () => { const e = validate(step); if (e) { setError(e); return } setError(null); setStep((s) => (s + 1) as Step) }
@@ -99,7 +99,7 @@ export default function Setup() {
           {step === 0 && (
             <div className="mt-6">
               <h1 className="text-2xl font-bold">Tell us about the store</h1>
-              <p className="text-sm text-slate-500 mt-1">This appears on receipts, the customer display and the admin console. You can change everything later in Settings.</p>
+              <p className="text-sm text-slate-500 mt-1">This appears on receipts, invoices and the admin console. You can change everything later in Settings.</p>
               <div className="grid sm:grid-cols-2 gap-4 mt-6">
                 <Field label="Store name" required className="sm:col-span-2"><Input value={f.storeName} onChange={(e) => set('storeName', e.target.value)} placeholder="The Phone Man" autoFocus /></Field>
                 <Field label="Tagline" className="sm:col-span-2"><Input value={f.tagline} onChange={(e) => set('tagline', e.target.value)} /></Field>
@@ -113,10 +113,10 @@ export default function Setup() {
           {step === 1 && (
             <div className="mt-6">
               <h1 className="text-2xl font-bold">Sales, tax and registers</h1>
-              <p className="text-sm text-slate-500 mt-1">Set the currency and the tax applied to taxable products. Each register gets its own customer display link.</p>
+              <p className="text-sm text-slate-500 mt-1">Set the currency and the tax applied to taxable products. Each register is a computer at the counter; you assign them from the cashier portal.</p>
               <div className="grid sm:grid-cols-2 gap-4 mt-6">
                 <Field label="Currency"><Select value={f.currency} onChange={(e) => set('currency', e.target.value)}>{CURRENCIES.map((c) => <option key={c[0]} value={c[0]}>{c[0]} ({c[1]})</option>)}</Select></Field>
-                <Field label="Receipt number prefix" hint="Receipts will be numbered like INV-000001"><Input value={f.numberPrefix} onChange={(e) => set('numberPrefix', e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6))} /></Field>
+                <Field label="Receipt number prefix" hint="Sales receipts are numbered like TXN-000001. Customer invoices use INV-0001."><Input value={f.numberPrefix} onChange={(e) => set('numberPrefix', e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6))} /></Field>
                 <Field label="Tax name"><Input value={f.taxName} onChange={(e) => set('taxName', e.target.value)} placeholder="Sales Tax, VAT, GST…" /></Field>
                 <Field label="Tax rate (%)"><Input value={f.taxRate} onChange={(e) => set('taxRate', e.target.value)} type="number" step="0.01" min={0} max={100} /></Field>
                 <div className="sm:col-span-2 rounded-xl border border-slate-200 p-3">
@@ -132,13 +132,13 @@ export default function Setup() {
           {step === 2 && (
             <div className="mt-6">
               <h1 className="text-2xl font-bold">Create the owner account</h1>
-              <p className="text-sm text-slate-500 mt-1">This is the main administrator. The email and password open the admin console; the PIN opens the cashier portal and approves refunds and voids. Add cashiers later under Staff.</p>
+              <p className="text-sm text-slate-500 mt-1">This is the main administrator. The email and password open the admin console; the 4-digit PIN opens a shift on a register and approves refunds and voids. Add cashiers later under Staff.</p>
               <div className="grid sm:grid-cols-2 gap-4 mt-6">
                 <Field label="Your name" required><Input value={f.ownerName} onChange={(e) => set('ownerName', e.target.value)} placeholder="Olu" autoFocus /></Field>
                 <Field label="Login email" required><Input value={f.ownerEmail} onChange={(e) => set('ownerEmail', e.target.value)} type="email" placeholder="owner@yourstore.com" /></Field>
                 <Field label="Password" required hint="At least 8 characters"><Input value={f.password} onChange={(e) => set('password', e.target.value)} type="password" autoComplete="new-password" /></Field>
                 <Field label="Repeat password" required><Input value={f.password2} onChange={(e) => set('password2', e.target.value)} type="password" autoComplete="new-password" /></Field>
-                <Field label="Cashier PIN" required hint="4 to 6 digits, used on the register"><Input value={f.pin} onChange={(e) => set('pin', e.target.value.replace(/\D/g, '').slice(0, 6))} inputMode="numeric" className="font-mono tracking-widest" /></Field>
+                <Field label="Cashier PIN" required hint="4 digits, used on the register"><Input value={f.pin} onChange={(e) => set('pin', e.target.value.replace(/\D/g, '').slice(0, 4))} inputMode="numeric" className="font-mono tracking-widest" /></Field>
               </div>
             </div>
           )}

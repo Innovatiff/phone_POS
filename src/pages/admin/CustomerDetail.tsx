@@ -1,11 +1,13 @@
 import React, { useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { ArrowLeft, Pencil, Trash2, Phone, Mail, MapPin, Cake, Wallet, Star, CreditCard, Receipt, Wrench, Activity, Plus, Minus, Save, ExternalLink, ShoppingBag, Clock } from 'lucide-react'
+import { ArrowLeft, Pencil, Trash2, Phone, Mail, MapPin, Cake, Wallet, FileText, HandCoins, FilePlus2, Printer, Tractor, CreditCard, Receipt, Wrench, Activity, Plus, Minus, Save, ExternalLink, ShoppingBag, Clock } from 'lucide-react'
 import { useDB } from '@/store/db'
 import { useAdminUser } from '@/store/session'
 import { Avatar, Badge, Card, DataTable, Drawer, EmptyState, Field, Input, KV, Modal, PageHeader, Select, Textarea, confirm, statusTone, toast, type Column } from '@/components/ui'
 import { ago, cx, fmtDate, fmtDateTime, money, titleCase } from '@/lib/utils'
 import type { Transaction, RepairTicket, ActivityLog } from '@/lib/types'
+import { accountSummary, invoiceDue } from '@/lib/invoices'
+import { InvoiceDrawer, InvoiceFormModal, InvoiceStateBadge, PaymentModal, dayLabel, printInvoice, printStatement } from '@/components/invoicing'
 import { CustomerForm, TagBadges, avatarColor, customerToForm, formToCustomer, emptyCustomerForm, type CustomerFormValue } from './Customers'
 
 export default function CustomerDetail() {
@@ -23,9 +25,9 @@ export default function CustomerDetail() {
 
   const [edit, setEdit] = useState(false)
   const [form, setForm] = useState<CustomerFormValue>(emptyCustomerForm())
-  const [pointsModal, setPointsModal] = useState(false)
-  const [pointsDelta, setPointsDelta] = useState('')
-  const [pointsReason, setPointsReason] = useState('')
+  const [invoiceOpen, setInvoiceOpen] = useState(false)
+  const [payFor, setPayFor] = useState<{ invoiceId?: string } | undefined>()
+  const [docId, setDocId] = useState<string | undefined>()
   const [creditModal, setCreditModal] = useState<'add' | 'deduct' | null>(null)
   const [creditAmount, setCreditAmount] = useState('')
   const [creditReason, setCreditReason] = useState('')
@@ -39,6 +41,8 @@ export default function CustomerDetail() {
     txs.forEach((t) => { if (t.status === 'voided') return; t.lines.forEach((l) => { const s = map.get(l.productId) ?? { productId: l.productId, name: l.name, emoji: l.emoji, qty: 0, revenue: 0 }; s.qty += l.qty; s.revenue += l.lineTotal; map.set(l.productId, s) }) })
     return Array.from(map.values()).filter((x) => x.qty > 0).sort((a, b) => b.qty - a.qty).slice(0, 5)
   }, [txs])
+  const invoices = useMemo(() => db.invoices.filter((i) => i.customerId === id).sort((a, b) => b.createdAt.localeCompare(a.createdAt)), [db.invoices, id])
+  const account = useMemo(() => accountSummary(db.invoices, id ?? ''), [db.invoices, id])
   const sales = txs.filter((t) => t.type === 'sale' && t.status !== 'voided')
   const firstVisit = sales.length ? sales[sales.length - 1]!.createdAt : undefined
   const avgPerVisit = customer && customer.visits ? customer.totalSpent / customer.visits : 0
@@ -64,17 +68,6 @@ export default function CustomerDetail() {
     deleteCustomer(customer.id, admin.id)
     toast.success('Customer deleted')
     navigate('/admin/customers')
-  }
-  const applyPoints = () => {
-    const delta = Math.round(Number(pointsDelta))
-    if (!delta) { toast.error('Enter a non-zero number of points'); return }
-    if (!pointsReason.trim()) { toast.error('A reason is required for the audit log'); return }
-    if (customer.loyaltyPoints + delta < 0) { toast.error('Points cannot go below zero'); return }
-    const before = customer.loyaltyPoints
-    mutate((d) => { const c = d.customers.find((x) => x.id === customer.id); if (c) c.loyaltyPoints = Math.max(0, c.loyaltyPoints + delta) })
-    log({ userId: admin.id, action: 'customer.points', entity: 'customer', entityId: customer.id, description: `${delta > 0 ? 'Added' : 'Removed'} ${Math.abs(delta)} loyalty points for ${customer.name} (${before} → ${before + delta}) – ${pointsReason.trim()}`, severity: Math.abs(delta) >= 1000 ? 'warning' : 'info', meta: { before, after: before + delta, reason: pointsReason.trim() } })
-    toast.success(`Loyalty points ${delta > 0 ? 'added' : 'removed'}`)
-    setPointsModal(false); setPointsDelta(''); setPointsReason('')
   }
   const applyCredit = () => {
     const amt = Number(creditAmount)
@@ -128,8 +121,7 @@ export default function CustomerDetail() {
             <div className="flex flex-wrap gap-x-5 gap-y-1 mt-2 text-sm text-slate-600">
               <span className="inline-flex items-center gap-1.5"><Phone size={14} className="text-slate-400" />{customer.phone || '—'}</span>
               <span className="inline-flex items-center gap-1.5"><Mail size={14} className="text-slate-400" />{customer.email ?? '—'}</span>
-              {customer.address && <span className="inline-flex items-center gap-1.5"><MapPin size={14} className="text-slate-400" />{customer.address}</span>}
-              {customer.birthday && <span className="inline-flex items-center gap-1.5"><Cake size={14} className="text-slate-400" />{fmtDate(customer.birthday)}</span>}
+              {customer.farm ? <span className="inline-flex items-center gap-1.5"><Tractor size={14} className="text-slate-400" />{customer.farm}</span> : customer.address ? <span className="inline-flex items-center gap-1.5"><MapPin size={14} className="text-slate-400" />{customer.address}</span> : null}
             </div>
             <div className="text-xs text-slate-400 mt-2">Customer since {fmtDate(customer.createdAt)} · ID {customer.id}</div>
           </div>
@@ -151,15 +143,18 @@ export default function CustomerDetail() {
             <KV label="Last visit" value={customer.lastVisitAt ? ago(customer.lastVisitAt) : 'Never'} />
           </div>
         </Card>
-        <Card title="Loyalty" action={<div className="w-9 h-9 rounded-xl bg-violet-50 text-violet-600 flex items-center justify-center"><Star size={18} /></div>}>
-          <div className="text-[28px] font-bold text-slate-900 tracking-tight leading-none">{customer.loyaltyPoints.toLocaleString()} <span className="text-sm font-medium text-slate-400">pts</span></div>
-          <div className="text-sm text-slate-500 mt-1">Worth {money(customer.loyaltyPoints * db.settings.loyaltyPointValue)} at checkout</div>
-          <div className="text-xs text-slate-400 mt-1">Earns {db.settings.loyaltyPointsPerCurrency} pt per {db.settings.currencySymbol}1 spent</div>
-          <button className="btn-secondary w-full mt-4" onClick={() => setPointsModal(true)}>Adjust points</button>
+        <Card title="On account" action={<div className="w-9 h-9 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center"><FileText size={18} /></div>}>
+          <div className={cx('text-[28px] font-bold tracking-tight leading-none', account.overdueAmount > 0 ? 'text-red-600' : 'text-slate-900')}>{money(account.balance)}</div>
+          <div className="text-sm text-slate-500 mt-1">{account.open.length ? `${account.open.length} open invoice${account.open.length === 1 ? '' : 's'}` : 'Nothing owed'}{account.overdueAmount > 0 ? ` · ${money(account.overdueAmount)} past due` : ''}</div>
+          <div className="text-xs text-slate-400 mt-1">{account.nextDueAt ? `Next payment ${money(account.nextAmount)} on ${dayLabel(account.nextDueAt)}` : 'No payment scheduled'}</div>
+          <div className="grid grid-cols-2 gap-2 mt-4">
+            <button className="btn-success" disabled={!account.open.length} onClick={() => setPayFor({})}><HandCoins size={14} /> Payment</button>
+            <button className="btn-secondary" onClick={() => setInvoiceOpen(true)}><FilePlus2 size={14} /> Invoice</button>
+          </div>
         </Card>
         <Card title="Store credit" action={<div className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center"><CreditCard size={18} /></div>}>
           <div className="text-[28px] font-bold text-slate-900 tracking-tight leading-none">{money(customer.storeCredit)}</div>
-          <div className="text-sm text-slate-500 mt-1">Usable as a payment method at any register</div>
+          <div className="text-sm text-slate-500 mt-1">Returns are credited here, never paid back as money</div>
           <div className="grid grid-cols-2 gap-2 mt-4">
             <button className="btn-success" onClick={() => setCreditModal('add')}><Plus size={14} /> Add</button>
             <button className="btn-secondary" disabled={customer.storeCredit <= 0} onClick={() => setCreditModal('deduct')}><Minus size={14} /> Deduct</button>
@@ -174,6 +169,24 @@ export default function CustomerDetail() {
           {notes !== null && <button className="btn-ghost w-full mt-2 text-xs" onClick={() => setNotes(null)}>Cancel</button>}
         </Card>
       </div>
+
+      <Card className="mb-5" title="Invoices" subtitle={`${invoices.length} invoice${invoices.length === 1 ? '' : 's'} · phones and tablets on payments`} action={<button className="btn-ghost !px-2.5 !py-1 text-xs" onClick={() => printStatement(customer.id)}><Printer size={13} /> Print statement</button>}>
+        {!invoices.length ? <EmptyState icon={<FileText size={22} />} title="No invoices" description="Invoices appear here when this customer takes a phone or tablet on payments." /> : (
+          <ul className="divide-y divide-slate-100 rounded-lg border border-slate-100">
+            {invoices.map((i) => { const d = invoiceDue(i); return (
+              <li key={i.id} className="px-3 py-2.5 text-sm flex items-center gap-3 flex-wrap">
+                <button className="min-w-0 flex-1 text-left" onClick={() => setDocId(i.id)}>
+                  <div className="flex items-center gap-2 flex-wrap"><span className="font-mono text-xs font-bold text-brand-700">{i.number}</span><InvoiceStateBadge inv={i} /><span className="text-xs text-slate-400">{fmtDate(i.createdAt)}</span></div>
+                  <div className="text-slate-700 truncate">{i.items.map((x) => x.description).join(', ')}</div>
+                </button>
+                <div className="text-right"><div className="font-semibold tabular-nums">{money(i.status === 'void' ? 0 : i.balance)} <span className="text-xs font-normal text-slate-400">of {money(i.total)}</span></div><div className="text-[11px] text-slate-500">{d.next ? `${money(d.overdueAmount > 0 ? d.dueNow : d.nextAmount)} ${d.overdueAmount > 0 ? 'past due' : 'due'} ${dayLabel(d.next.dueAt, 'MMM d')}` : i.status === 'paid' ? `Paid ${fmtDate(i.paidAt)}` : ''}</div></div>
+                <button className="btn-ghost !px-2 !py-1" onClick={() => printInvoice(i.id)} aria-label={`Print ${i.number}`}><Printer size={14} /></button>
+                {i.status === 'open' && <button className="btn-success !py-1 !px-2.5 text-xs" onClick={() => setPayFor({ invoiceId: i.id })}><HandCoins size={13} /> Pay</button>}
+              </li>
+            ) })}
+          </ul>
+        )}
+      </Card>
 
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-4 mb-5">
         <Card title="Purchase history" subtitle={`${txs.length} transactions`} className="xl:col-span-2" padded={false} action={<div className="flex items-center gap-2 text-xs text-slate-500"><Receipt size={14} /> {money(sales.reduce((a, t) => a + t.total, 0))} gross</div>}>
@@ -222,28 +235,9 @@ export default function CustomerDetail() {
         <CustomerForm value={form} onChange={setForm} />
       </Drawer>
 
-      {/* Points modal */}
-      <Modal open={pointsModal} onClose={() => setPointsModal(false)} title="Adjust loyalty points" subtitle={`Current balance: ${customer.loyaltyPoints.toLocaleString()} pts`} size="sm" footer={<>
-        <button className="btn-secondary" onClick={() => setPointsModal(false)}>Cancel</button>
-        <button className="btn-primary" onClick={applyPoints}>Apply</button>
-      </>}>
-        <div className="flex flex-col gap-3 pb-2">
-          <Field label="Points (use negative to remove)" required><Input type="number" value={pointsDelta} onChange={(e) => setPointsDelta(e.target.value)} placeholder="e.g. 500 or -200" autoFocus /></Field>
-          <div className="flex gap-2 flex-wrap">{[100, 250, 500, -100].map((v) => <button key={v} className="btn-secondary !py-1 !px-2.5 text-xs" onClick={() => setPointsDelta(String(v))}>{v > 0 ? '+' : ''}{v}</button>)}</div>
-          <Field label="Reason (logged)" required>
-            <Select value={pointsReason} onChange={(e) => setPointsReason(e.target.value)}>
-              <option value="">Select a reason…</option>
-              <option>Goodwill gesture</option>
-              <option>Birthday bonus</option>
-              <option>Promotion / campaign</option>
-              <option>Correction of error</option>
-              <option>Points expired</option>
-              <option>Fraud / abuse</option>
-            </Select>
-          </Field>
-          {pointsDelta && <div className="text-xs text-slate-500 rounded-lg bg-slate-50 p-2.5">New balance: <b>{Math.max(0, customer.loyaltyPoints + Math.round(Number(pointsDelta) || 0)).toLocaleString()} pts</b> ({money(Math.max(0, customer.loyaltyPoints + Math.round(Number(pointsDelta) || 0)) * db.settings.loyaltyPointValue)})</div>}
-        </div>
-      </Modal>
+      <InvoiceFormModal open={invoiceOpen} customerId={customer.id} actor={{ userId: admin.id }} onClose={() => setInvoiceOpen(false)} onCreated={() => setInvoiceOpen(false)} />
+      <PaymentModal open={!!payFor} customerId={customer.id} invoiceId={payFor?.invoiceId} actor={{ userId: admin.id }} onClose={() => setPayFor(undefined)} onPaid={() => setPayFor(undefined)} />
+      <InvoiceDrawer invoiceId={docId} actor={{ userId: admin.id }} onClose={() => setDocId(undefined)} onPay={(inv) => { setDocId(undefined); setPayFor({ invoiceId: inv.id }) }} />
 
       {/* Credit modal */}
       <Modal open={creditModal !== null} onClose={() => setCreditModal(null)} title={creditModal === 'add' ? 'Add store credit' : 'Deduct store credit'} subtitle={`Current balance: ${money(customer.storeCredit)}`} size="sm" footer={<>
@@ -253,7 +247,7 @@ export default function CustomerDetail() {
         <div className="flex flex-col gap-3 pb-2">
           <Field label={`Amount (${db.settings.currencySymbol})`} required><Input type="number" min={0} step="0.01" value={creditAmount} onChange={(e) => setCreditAmount(e.target.value)} placeholder="0.00" autoFocus /></Field>
           <div className="flex gap-2 flex-wrap">{[5, 10, 25, 50].map((v) => <button key={v} className="btn-secondary !py-1 !px-2.5 text-xs" onClick={() => setCreditAmount(String(v))}>{money(v)}</button>)}</div>
-          <Field label="Reason (logged)" required><Input value={creditReason} onChange={(e) => setCreditReason(e.target.value)} placeholder={creditModal === 'add' ? 'e.g. Refund without receipt, trade-in' : 'e.g. Manual redemption, correction'} /></Field>
+          <Field label="Reason (logged)" required><Input value={creditReason} onChange={(e) => setCreditReason(e.target.value)} placeholder={creditModal === 'add' ? 'e.g. Return without receipt, goodwill' : 'e.g. Correction'} /></Field>
           {creditAmount && <div className="text-xs text-slate-500 rounded-lg bg-slate-50 p-2.5">New balance: <b>{money(customer.storeCredit + (creditModal === 'deduct' ? -1 : 1) * (Number(creditAmount) || 0))}</b></div>}
         </div>
       </Modal>

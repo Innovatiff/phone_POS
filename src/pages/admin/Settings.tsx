@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react'
-import { Store, Percent, Receipt as ReceiptIcon, Star, Monitor, Database, Save, RotateCcw, Download, Upload, Trash2, Plus, X, AlertTriangle, ExternalLink, Info, Cloud, CloudOff, LogOut, Sparkles } from 'lucide-react'
+import { Store, Percent, Receipt as ReceiptIcon, FileText, Database, Save, RotateCcw, Download, Upload, Trash2, Plus, X, AlertTriangle, ExternalLink, Info, Cloud, CloudOff, LogOut, Sparkles } from 'lucide-react'
 import { useDB } from '@/store/db'
 import { useAdminUser, useSession } from '@/store/session'
 import { useCloud } from '@/store/cloud'
@@ -10,14 +10,13 @@ import { cx, downloadFile, fmtDateTime, money, round2 } from '@/lib/utils'
 import type { Database as DBType, Settings as SettingsType } from '@/lib/types'
 import { CURRENCIES } from '@/lib/currencies'
 
-type Tab = 'store' | 'tax' | 'receipt' | 'loyalty' | 'display' | 'data'
+type Tab = 'store' | 'tax' | 'receipt' | 'invoices' | 'data'
 type Draft = SettingsType
 const TAB_KEYS: Record<Exclude<Tab, 'data'>, Array<keyof SettingsType>> = {
   store: ['storeName', 'tagline', 'address', 'phone', 'email', 'website'],
   tax: ['currency', 'currencySymbol', 'locale', 'taxName', 'taxRate', 'taxInclusive', 'numberPrefix', 'openingFloatDefault', 'cashierMaxDiscountPercent', 'requireManagerForRefund', 'requireManagerForVoid'],
   receipt: ['receiptHeader', 'receiptFooter', 'autoPrintReceipt'],
-  loyalty: ['loyaltyPointsPerCurrency', 'loyaltyPointValue'],
-  display: ['displayIdleMessages', 'displayShowPromotions', 'displayAccent'],
+  invoices: ['invoiceTerms'],
 }
 
 export default function Settings() {
@@ -37,7 +36,7 @@ export default function Settings() {
   const [freshText, setFreshText] = useState('')
 
   const [tab, setTab] = useState<Tab>('store')
-  const [draft, setDraft] = useState<Draft>({ ...settings, displayIdleMessages: [...settings.displayIdleMessages] })
+  const [draft, setDraft] = useState<Draft>({ ...settings })
   const fileRef = useRef<HTMLInputElement>(null)
   const set = <K extends keyof Draft>(k: K, v: Draft[K]) => setDraft((d) => ({ ...d, [k]: v }))
 
@@ -50,12 +49,11 @@ export default function Settings() {
     if (t === 'store' && !draft.storeName.trim()) { toast.error('Store name is required'); return }
     if (t === 'tax' && (draft.taxRate < 0 || draft.taxRate > 100)) { toast.error('Tax rate must be between 0 and 100'); return }
     if (t === 'tax' && !draft.numberPrefix.trim()) { toast.error('Receipt number prefix is required'); return }
-    if (t === 'loyalty' && (draft.loyaltyPointsPerCurrency < 0 || draft.loyaltyPointValue < 0)) { toast.error('Loyalty values cannot be negative'); return }
     updateSettings(patch, admin.id)
     toast.success(`${labelOf(t)} settings saved`)
   }
-  const discard = (t: Exclude<Tab, 'data'>) => { setDraft((d) => { const n = { ...d }; TAB_KEYS[t].forEach((k) => { (n as Record<string, unknown>)[k] = Array.isArray(settings[k]) ? [...(settings[k] as string[])] : settings[k] }); return n }) }
-  const labelOf = (t: Tab) => ({ store: 'Store', tax: 'Sales & tax', receipt: 'Receipt', loyalty: 'Loyalty', display: 'Customer display', data: 'Data' })[t]
+  const discard = (t: Exclude<Tab, 'data'>) => { setDraft((d) => { const n = { ...d }; TAB_KEYS[t].forEach((k) => { (n as Record<string, unknown>)[k] = settings[k] }); return n }) }
+  const labelOf = (t: Tab) => ({ store: 'Store', tax: 'Sales & tax', receipt: 'Receipt', invoices: 'Invoice', data: 'Data' })[t]
 
   const SaveBar = ({ t }: { t: Exclude<Tab, 'data'> }) => {
     const n = dirtyKeys(t).length
@@ -69,7 +67,7 @@ export default function Settings() {
   }
 
   // ── Data tab helpers ──
-  const counts = useMemo(() => ([['Products', db.products.length], ['Customers', db.customers.length], ['Transactions', db.transactions.length], ['Shifts', db.shifts.length], ['Stock movements', db.stockMovements.length], ['Activity events', db.activity.length], ['Repairs', db.repairs.length], ['Purchase orders', db.purchaseOrders.length], ['Promotions', db.promotions.length], ['Alerts', db.alerts.length], ['Staff', db.users.length], ['Registers', db.registers.length]] as Array<[string, number]>), [db])
+  const counts = useMemo(() => ([['Products', db.products.length], ['Customers', db.customers.length], ['Transactions', db.transactions.length], ['Invoices', db.invoices.length], ['Shifts', db.shifts.length], ['Stock movements', db.stockMovements.length], ['Activity events', db.activity.length], ['Repairs', db.repairs.length], ['Purchase orders', db.purchaseOrders.length], ['Promotions', db.promotions.length], ['Alerts', db.alerts.length], ['Staff', db.users.length], ['Registers', db.registers.length]] as Array<[string, number]>), [db])
   const exportJSON = () => { const json = exportDatabase(); downloadFile(`phoneman-backup-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.json`, json, 'application/json'); toast.success(`Backup exported (${(json.length / 1024).toFixed(0)} KB)`) }
   const onImport = async (file: File) => {
     try {
@@ -78,7 +76,7 @@ export default function Settings() {
       if (!parsed || !Array.isArray(parsed.products) || !parsed.settings) { toast.error('That file is not a valid POS backup'); return }
       if (!(await confirm('Import database?', <>This replaces <b>all current data</b> ({db.transactions.length} transactions, {db.products.length} products…) with the contents of <b>{file.name}</b> ({parsed.transactions?.length ?? 0} transactions, {parsed.products.length} products). This cannot be undone — export a backup first.</>, { danger: true, confirmLabel: 'Replace data' }))) return
       const ok = importDatabase(parsed)
-      if (ok) { toast.success('Database imported'); setDraft({ ...parsed.settings, displayIdleMessages: [...parsed.settings.displayIdleMessages] }) } else toast.error('Import failed')
+      if (ok) { toast.success('Database imported'); setDraft({ ...useDB.getState().db.settings }) } else toast.error('Import failed')
     } catch { toast.error('Could not parse JSON file') }
     if (fileRef.current) fileRef.current.value = ''
   }
@@ -86,7 +84,7 @@ export default function Settings() {
     if (!(await confirm('Reset demo data?', 'All products, customers, transactions, shifts and settings will be replaced with fresh demo data. Sessions stay signed in.', { danger: true, confirmLabel: 'Reset everything' }))) return
     resetDemo()
     const fresh = useDB.getState().db.settings
-    setDraft({ ...fresh, displayIdleMessages: [...fresh.displayIdleMessages] })
+    setDraft({ ...fresh })
     toast.success('Demo data reset')
   }
 
@@ -113,25 +111,24 @@ export default function Settings() {
     const taxable = lines.filter((l) => l.taxable).reduce((a, l) => a + l.price * l.qty, 0)
     const tax = draft.taxInclusive ? round2(taxable - taxable / (1 + rate)) : round2(taxable * rate)
     const total = draft.taxInclusive ? sub : round2(sub + tax)
-    return { lines, sub, tax, total, points: Math.floor(total * draft.loyaltyPointsPerCurrency) }
-  }, [db.products, draft.taxRate, draft.taxInclusive, draft.loyaltyPointsPerCurrency])
+    return { lines, sub, tax, total }
+  }, [db.products, draft.taxRate, draft.taxInclusive])
 
   const fmt = (n: number) => { try { return new Intl.NumberFormat(draft.locale, { style: 'currency', currency: draft.currency }).format(n) } catch { return `${draft.currencySymbol}${n.toFixed(2)}` } }
 
   return (
     <div>
-      <PageHeader title="Settings" subtitle="Store configuration, taxes, receipts, loyalty, customer display and data" />
+      <PageHeader title="Settings" subtitle="Store configuration, taxes, receipts, customer invoices and data" />
       <Tabs value={tab} onChange={setTab} tabs={[
         { value: 'store', label: <span className="inline-flex items-center gap-1.5"><Store size={14} /> Store</span> },
         { value: 'tax', label: <span className="inline-flex items-center gap-1.5"><Percent size={14} /> Sales & Tax</span> },
         { value: 'receipt', label: <span className="inline-flex items-center gap-1.5"><ReceiptIcon size={14} /> Receipt</span> },
-        { value: 'loyalty', label: <span className="inline-flex items-center gap-1.5"><Star size={14} /> Loyalty</span> },
-        { value: 'display', label: <span className="inline-flex items-center gap-1.5"><Monitor size={14} /> Customer Display</span> },
+        { value: 'invoices', label: <span className="inline-flex items-center gap-1.5"><FileText size={14} /> Invoices</span> },
         { value: 'data', label: <span className="inline-flex items-center gap-1.5"><Database size={14} /> Data</span> },
       ]} />
 
       {tab === 'store' && (
-        <Card title="Store profile" subtitle="Shown on receipts, the customer display and the admin header">
+        <Card title="Store profile" subtitle="Shown on receipts, invoices and the admin header">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <Field label="Store name" required><Input value={draft.storeName} onChange={(e) => set('storeName', e.target.value)} /></Field>
             <Field label="Tagline"><Input value={draft.tagline} onChange={(e) => set('tagline', e.target.value)} /></Field>
@@ -222,7 +219,6 @@ export default function Settings() {
                 <div className="flex justify-between text-base font-bold mt-1"><span>TOTAL</span><span>{fmt(preview.total)}</span></div>
                 <div className="border-t border-dashed border-slate-300 my-3" />
                 <div className="flex justify-between"><span>Card •••• 4242</span><span>{fmt(preview.total)}</span></div>
-                {preview.points > 0 && <div className="flex justify-between text-slate-600 mt-2"><span>Points earned</span><span>+{preview.points}</span></div>}
                 <div className="border-t border-dashed border-slate-300 my-3" />
                 <div className="text-center text-[11px] text-slate-600 whitespace-pre-wrap">{draft.receiptFooter}</div>
                 <div className="text-center text-[11px] text-slate-400 mt-2">{draft.website}</div>
@@ -232,74 +228,19 @@ export default function Settings() {
         </div>
       )}
 
-      {tab === 'loyalty' && (
+      {tab === 'invoices' && (
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-          <Card title="Loyalty programme" subtitle="Points are earned on every sale linked to a customer and can be redeemed at checkout">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <Field label={`Points earned per ${draft.currencySymbol}1 spent`}><Input type="number" min={0} step="0.1" value={draft.loyaltyPointsPerCurrency} onChange={(e) => set('loyaltyPointsPerCurrency', Number(e.target.value) || 0)} /></Field>
-              <Field label={`Value of 1 point (${draft.currencySymbol})`}><Input type="number" min={0} step="0.001" value={draft.loyaltyPointValue} onChange={(e) => set('loyaltyPointValue', Number(e.target.value) || 0)} /></Field>
-            </div>
-            <div className="mt-3 text-xs text-slate-500">Effective cash-back rate: <b className="text-slate-800">{(draft.loyaltyPointsPerCurrency * draft.loyaltyPointValue * 100).toFixed(2)}%</b></div>
-            <SaveBar t="loyalty" />
+          <Card title="Customer invoices" subtitle="Phones and tablets sold on account and paid in instalments">
+            <Field label="Terms printed on every invoice" hint="Shown at the bottom of invoices and statements"><Textarea rows={6} value={draft.invoiceTerms} onChange={(e) => set('invoiceTerms', e.target.value)} placeholder="Payments are due every two weeks…" /></Field>
+            <SaveBar t="invoices" />
           </Card>
-          <Card title="Example" subtitle="How the current values play out">
-            {[50, 250, 1000].map((amt) => {
-              const pts = Math.floor(amt * draft.loyaltyPointsPerCurrency)
-              return (
-                <div key={amt} className="flex items-center justify-between py-2.5 border-b border-slate-50 last:border-0 text-sm">
-                  <span className="text-slate-600">Customer spends <b className="text-slate-800">{fmt(amt)}</b></span>
-                  <span className="text-right"><span className="font-semibold text-violet-700">+{pts.toLocaleString()} pts</span> <span className="text-slate-400">= {fmt(round2(pts * draft.loyaltyPointValue))} off next visit</span></span>
-                </div>
-              )
-            })}
-            <div className="mt-4 rounded-lg bg-slate-50 p-3 text-xs text-slate-500">
-              Currently <b className="text-slate-800">{db.customers.reduce((a, c) => a + c.loyaltyPoints, 0).toLocaleString()} points</b> are outstanding across {db.customers.filter((c) => c.loyaltyPoints > 0).length} customers, a liability of <b className="text-slate-800">{money(db.customers.reduce((a, c) => a + c.loyaltyPoints, 0) * settings.loyaltyPointValue)}</b> at the saved point value.
+          <Card title="How accounts work" subtitle="Store policy built into the POS">
+            <div className="flex flex-col gap-3 text-sm text-slate-600">
+              <div className="rounded-lg bg-slate-50 p-3"><b className="text-slate-800">No money back.</b> Every return is added to the customer's store credit, which they spend on a later sale or put toward an invoice.</div>
+              <div className="rounded-lg bg-slate-50 p-3"><b className="text-slate-800">Bi-weekly by default.</b> Each invoice has its own schedule. The cashier sees what is due and what is overdue the moment the customer is opened.</div>
+              <div className="rounded-lg bg-slate-50 p-3"><b className="text-slate-800">Numbering.</b> Next invoice <b className="font-mono text-slate-800">INV-{String(settings.nextInvoiceNumber).padStart(4, '0')}</b> · next payment receipt <b className="font-mono text-slate-800">PAY-{String(settings.nextPaymentNumber).padStart(4, '0')}</b></div>
+              <div className="rounded-lg bg-slate-50 p-3">Currently <b className="text-slate-800">{fmt(round2(db.invoices.filter((i) => i.status === 'open').reduce((a, i) => a + i.balance, 0)))}</b> is owed across {db.invoices.filter((i) => i.status === 'open').length} open invoice(s), and customers hold <b className="text-slate-800">{fmt(round2(db.customers.reduce((a, c) => a + c.storeCredit, 0)))}</b> in store credit.</div>
             </div>
-          </Card>
-        </div>
-      )}
-
-      {tab === 'display' && (
-        <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-          <Card title="Customer-facing display" subtitle={<span>Opens per register at <code className="font-mono">/display/&lt;registerId&gt;</code></span>} action={db.registers[0] && <a href={`/display/${db.registers[0].id}`} target="_blank" rel="noreferrer" className="btn-secondary !py-1 !px-2.5 text-xs"><ExternalLink size={12} /> Preview</a>}>
-            <div className="flex flex-col gap-4">
-              <div>
-                <div className="label">Idle messages <span className="text-slate-400 font-normal">— rotate while no sale is in progress</span></div>
-                <div className="flex flex-col gap-2">
-                  {draft.displayIdleMessages.map((m, i) => (
-                    <div key={i} className="flex gap-2">
-                      <Input value={m} onChange={(e) => set('displayIdleMessages', draft.displayIdleMessages.map((x, j) => (j === i ? e.target.value : x)))} />
-                      <button className="btn-ghost !px-2 text-slate-400 hover:text-red-600" onClick={() => set('displayIdleMessages', draft.displayIdleMessages.filter((_, j) => j !== i))} title="Remove"><X size={15} /></button>
-                    </div>
-                  ))}
-                  <button className="btn-secondary self-start !py-1.5 text-xs" onClick={() => set('displayIdleMessages', [...draft.displayIdleMessages, ''])}><Plus size={13} /> Add message</button>
-                </div>
-              </div>
-              <Toggle checked={draft.displayShowPromotions} onChange={(v) => set('displayShowPromotions', v)} label={<span>Show active promotions on the idle screen <span className="text-xs text-slate-400">({db.promotions.filter((p) => p.active).length} active)</span></span>} />
-              <Field label="Accent color">
-                <div className="flex items-center gap-3">
-                  <input type="color" value={draft.displayAccent} onChange={(e) => set('displayAccent', e.target.value)} className="w-10 h-10 rounded-lg border border-slate-200 p-0.5 bg-white cursor-pointer" />
-                  <Input value={draft.displayAccent} onChange={(e) => set('displayAccent', e.target.value)} className="!w-32 font-mono" />
-                  <div className="flex gap-1.5">{['#2563eb', '#7c3aed', '#059669', '#ea580c', '#db2777', '#0f172a'].map((c) => <button key={c} type="button" onClick={() => set('displayAccent', c)} className={cx('w-6 h-6 rounded-full border-2', draft.displayAccent === c ? 'border-slate-900' : 'border-white')} style={{ background: c }} />)}</div>
-                </div>
-              </Field>
-            </div>
-            <SaveBar t="display" />
-          </Card>
-          <Card title="Idle screen preview">
-            <div className="rounded-xl overflow-hidden border border-slate-200 aspect-video flex flex-col text-white relative" style={{ background: `linear-gradient(135deg, ${draft.displayAccent}, #0f172a)` }}>
-              <div className="absolute inset-0 opacity-20" style={{ backgroundImage: 'radial-gradient(circle at 20% 30%, white 0, transparent 40%), radial-gradient(circle at 80% 70%, white 0, transparent 40%)' }} />
-              <div className="relative flex-1 flex flex-col items-center justify-center text-center p-6">
-                <div className="text-2xl font-bold tracking-tight">{draft.storeName}</div>
-                <div className="text-sm opacity-80 mt-1">{draft.tagline}</div>
-                <div className="mt-6 text-lg font-medium max-w-md">{draft.displayIdleMessages.filter(Boolean)[0] ?? 'Welcome!'}</div>
-                <div className="flex gap-1.5 mt-4">{draft.displayIdleMessages.filter(Boolean).map((_, i) => <span key={i} className={cx('w-1.5 h-1.5 rounded-full bg-white', i === 0 ? 'opacity-100' : 'opacity-40')} />)}</div>
-              </div>
-              {draft.displayShowPromotions && db.promotions.filter((p) => p.active)[0] && (
-                <div className="relative bg-white/10 backdrop-blur px-5 py-3 text-sm flex items-center justify-between"><span>🎉 {db.promotions.filter((p) => p.active)[0]!.name}</span>{db.promotions.filter((p) => p.active)[0]!.code && <span className="font-mono bg-white/20 rounded px-2 py-0.5 text-xs">{db.promotions.filter((p) => p.active)[0]!.code}</span>}</div>
-              )}
-            </div>
-            <div className="text-xs text-slate-400 mt-3">The real display reacts live to the cart, payment and completed sale for its register.</div>
           </Card>
         </div>
       )}

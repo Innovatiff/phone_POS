@@ -117,7 +117,6 @@ export default function Registers() {
         {db.registers.map((r) => {
           const s = openShifts.find((x) => x.registerId === r.id)
           const u = s ? userOf(s.userId) : undefined
-          const disp = db.displays.find((d) => d.registerId === r.id)
           return (
             <div key={r.id} className={cx('card p-5 flex flex-col gap-4 relative overflow-hidden', !r.active && 'opacity-60')}>
               <div className="absolute top-0 left-0 right-0 h-1" style={{ background: r.color }} />
@@ -138,10 +137,6 @@ export default function Registers() {
                       <div className="text-sm font-semibold text-slate-800 truncate">{u?.name ?? 'Unknown'}</div>
                       <div className="text-[11px] text-slate-500 inline-flex items-center gap-1"><Clock size={10} /> Opened {fmtTime(s.openedAt)} · {duration(s.openedAt)}</div>
                     </div>
-                    <div className="text-right">
-                      <div className="text-[10px] uppercase tracking-wide text-slate-400">Display</div>
-                      <div className="text-xs font-medium text-slate-700 capitalize">{disp?.phase ?? 'idle'}</div>
-                    </div>
                   </div>
                   <div className="grid grid-cols-3 gap-2 text-center">
                     <div className="rounded-lg bg-slate-50 py-2"><div className="text-base font-bold text-slate-900 leading-none">{money(s.salesTotal)}</div><div className="text-[10px] text-slate-400 mt-1 uppercase tracking-wide">{s.salesCount} sales</div></div>
@@ -154,7 +149,6 @@ export default function Registers() {
               )}
 
               <div className="flex items-center gap-2 pt-1 border-t border-slate-100">
-                <a href={`/display/${r.id}`} target="_blank" rel="noreferrer" className="btn-secondary !py-1.5 text-xs"><ExternalLink size={13} /> Customer display</a>
                 {s && <button className="btn-ghost !py-1.5 text-xs" onClick={() => setShiftId(s.id)}><Receipt size={13} /> Live report</button>}
                 <div className="flex-1" />
                 {s && canManage && <button className="btn-ghost !py-1.5 text-xs text-red-600 hover:bg-red-50" onClick={() => forceClose(s)} title="Force close shift"><Power size={13} /> Force close</button>}
@@ -191,8 +185,8 @@ export default function Registers() {
             <div className="label">Color</div>
             <div className="flex gap-1.5 flex-wrap">{AVATAR_COLORS.map((c) => <button key={c} type="button" onClick={() => setRegForm({ ...regForm, color: c })} className={cx('w-7 h-7 rounded-full border-2 transition-transform', regForm.color === c ? 'border-slate-900 scale-110' : 'border-white')} style={{ background: c }} />)}</div>
           </div>
-          <Toggle checked={regForm.active} onChange={(v) => setRegForm({ ...regForm, active: v })} label={<span>Active <span className="text-xs text-slate-400">— inactive registers are hidden from the cashier portal</span></span>} />
-          {regDrawer?.id && <div className="text-xs text-slate-500 rounded-lg bg-slate-50 p-3">Customer display URL: <code className="font-mono text-slate-700">/display/{regDrawer.id}</code></div>}
+          <Toggle checked={regForm.active} onChange={(v) => setRegForm({ ...regForm, active: v })} label={<span>Active <span className="text-xs text-slate-400">— inactive registers cannot be chosen when setting up a computer</span></span>} />
+          <div className="text-xs text-slate-500 rounded-lg bg-slate-50 p-3">To use a computer as this register, open the cashier portal on it and sign in once with an admin account. Employees then only need their 4-digit PIN.</div>
         </div>
       </Drawer>
 

@@ -3,13 +3,14 @@ import { produce } from 'immer'
 import type {
   Database, Product, Customer, User, Category, Brand, Supplier, Register, Shift, Cart, CartLine, LineDiscount, Payment,
   Transaction, StockMovementType, ActivityLog, ActivitySeverity, Promotion, PurchaseOrder, RepairTicket, RepairStatus,
-  Alert, AlertType, Settings, DisplayPhase, ID, POStatus,
+  Alert, AlertType, Settings, ID, POStatus, Invoice, InvoiceItem, InvoicePayment, PaymentMethod, PlanFrequency,
 } from '@/lib/types'
 import { buildSeed, DB_VERSION } from '@/data/seed'
 import { buildBlank, makeRegisters } from '@/data/blank'
 import { isCloud, STORE_ID, firebaseConfig } from '@/lib/firebase'
 import { keyOf, pushDatabase, startCloud, SORTERS_FOR_APPLY, type Item, type RemoteChange } from './cloud'
 import { calcCart, toTransactionLines } from '@/lib/pos'
+import { invoiceTotals } from '@/lib/invoices'
 import { configureCurrency, nowISO, pad, round2, uid } from '@/lib/utils'
 
 // In cloud mode the browser copy is only a fast-start cache of the Firestore data, kept under its own key
@@ -63,7 +64,6 @@ export interface CheckoutInput {
   userId: ID
   payments: Array<Omit<Payment, 'id' | 'createdAt'>>
   note?: string
-  redeemPoints?: number
   approvedBy?: ID
 }
 
@@ -73,8 +73,34 @@ export interface RefundInput {
   userId: ID
   approvedBy?: ID
   lines: Array<{ lineId: ID; qty: number; restock: boolean }>
-  method: Payment['method']
+  /** The store never pays money back: the refund is added to this customer's store credit.
+   *  Defaults to the customer on the original sale. */
+  customerId?: ID
   reason: string
+}
+
+export interface InvoiceInput {
+  customerId: ID
+  registerId?: ID
+  userId: ID
+  items: Array<Omit<InvoiceItem, 'id'>>
+  downPayment: number
+  downMethod: PaymentMethod
+  downReference?: string
+  frequency: PlanFrequency
+  installment: number
+  firstDueAt: string
+  notes?: string
+}
+
+export interface InvoicePaymentInput {
+  invoiceId: ID
+  amount: number
+  method: PaymentMethod
+  reference?: string
+  note?: string
+  userId: ID
+  registerId?: ID
 }
 
 export interface SetupInput {
@@ -123,7 +149,7 @@ interface DBState {
   // registers & shifts
   upsertRegister: (r: Partial<Register> & { id?: ID }, userId: ID) => void
   openShift: (registerId: ID, userId: ID, openingFloat: number, notes?: string) => Shift
-  closeShift: (shiftId: ID, closingCount: number, userId: ID, notes?: string) => Shift | undefined
+  closeShift: (shiftId: ID, closingCount: number, userId: ID, notes?: string, denominations?: Record<string, number>) => Shift | undefined
   cashMovement: (shiftId: ID, type: 'in' | 'out', amount: number, reason: string, userId: ID) => void
   // carts
   getActiveCart: (registerId: ID, userId: ID) => Cart
@@ -142,8 +168,10 @@ interface DBState {
   checkout: (input: CheckoutInput) => { ok: boolean; transaction?: Transaction; message?: string }
   refund: (input: RefundInput) => { ok: boolean; transaction?: Transaction; message?: string }
   voidTransaction: (transactionId: ID, userId: ID, reason: string, approvedBy?: ID) => { ok: boolean; message?: string }
-  // display
-  setDisplay: (registerId: ID, phase: DisplayPhase, extra?: { transactionId?: ID; message?: string }) => void
+  // customer invoices (phones on account)
+  createInvoice: (input: InvoiceInput) => { ok: boolean; invoice?: Invoice; payment?: InvoicePayment; message?: string }
+  payInvoice: (input: InvoicePaymentInput) => { ok: boolean; invoice?: Invoice; payment?: InvoicePayment; message?: string }
+  voidInvoice: (invoiceId: ID, userId: ID, reason: string, restock: boolean) => { ok: boolean; credited?: number; message?: string }
   // promotions
   upsertPromotion: (p: Partial<Promotion> & { id?: ID }, userId: ID) => void
   deletePromotion: (id: ID, userId: ID) => void
@@ -229,19 +257,38 @@ export const useDB = create<DBState>((set, get) => {
     }
     return cart
   }
-  const touchDisplay = (db: Database, registerId: ID, phase: DisplayPhase, extra?: { transactionId?: ID; message?: string }) => {
-    let d = db.displays.find((x) => x.registerId === registerId)
-    if (!d) { d = { registerId, phase: 'idle', updatedAt: nowISO() }; db.displays.push(d) }
-    d.phase = phase
-    d.transactionId = extra?.transactionId
-    d.message = extra?.message
-    d.updatedAt = nowISO()
+  const sym = (db: Database) => db.settings.currencySymbol
+  /** An object taken from inside mutate() can be a dead draft afterwards: return the stored copy instead. */
+  const saved = <K extends 'products' | 'customers' | 'users' | 'carts' | 'purchaseOrders' | 'repairs'>(col: K, item: Database[K][number], knownId?: ID): Database[K][number] => {
+    let id = knownId
+    if (!id) { try { id = item.id } catch { return item } }
+    return (get().db[col] as Database[K][number][]).find((x) => x.id === id) ?? item
   }
-  const autoPhase = (db: Database, registerId: ID) => {
-    const cart = db.carts.find((c) => c.registerId === registerId && !c.heldAt)
-    const d = db.displays.find((x) => x.registerId === registerId)
-    if (d && d.phase !== 'payment' && d.phase !== 'complete') touchDisplay(db, registerId, cart && cart.lines.length ? 'cart' : 'idle')
-    else if (d && (d.phase === 'complete') && cart && cart.lines.length) touchDisplay(db, registerId, 'cart')
+  /** Objects captured inside mutate() are drafts that die when it ends: hand back the saved copies. */
+  const settled = (ok: { invoiceId: ID; paymentId?: ID } | undefined, res: { ok: boolean; invoice?: Invoice; payment?: InvoicePayment; message?: string }) => {
+    if (!ok) return res
+    const invoice = get().db.invoices.find((i) => i.id === ok.invoiceId)
+    return { ok: true, invoice, payment: ok.paymentId ? invoice?.payments.find((p) => p.id === ok.paymentId) : undefined }
+  }
+  /** Next INV-/PAY- number. Skips numbers already used (two registers can be offline at once). */
+  const nextDocNumber = (db: Database, kind: 'INV' | 'PAY'): string => {
+    const key = kind === 'INV' ? 'nextInvoiceNumber' : 'nextPaymentNumber'
+    const used = new Set(kind === 'INV' ? db.invoices.map((i) => i.number) : db.invoices.flatMap((i) => i.payments.map((p) => p.number)))
+    let n = Math.max(1, Math.floor(Number(db.settings[key]) || 1))
+    while (used.has(`${kind}-${pad(n, 4)}`)) n++
+    db.settings[key] = n + 1
+    return `${kind}-${pad(n, 4)}`
+  }
+  /** Book money received on an invoice into the register's open shift so the drawer balances. */
+  const bookInvoicePayment = (db: Database, registerId: ID | undefined, method: PaymentMethod, amount: number): ID | undefined => {
+    const shift = registerId ? db.shifts.find((x) => x.registerId === registerId && x.status === 'open') : undefined
+    if (!shift) return undefined
+    shift.invoicePayments = round2((shift.invoicePayments ?? 0) + amount)
+    shift.invoicePaymentsCount = (shift.invoicePaymentsCount ?? 0) + 1
+    if (method === 'cash') shift.invoiceCash = round2((shift.invoiceCash ?? 0) + amount)
+    else if (method === 'card') shift.invoiceCard = round2((shift.invoiceCard ?? 0) + amount)
+    else shift.invoiceOther = round2((shift.invoiceOther ?? 0) + amount)
+    return shift.id
   }
 
   return {
@@ -285,7 +332,7 @@ export const useDB = create<DBState>((set, get) => {
           result = np
         }
       })
-      return result
+      return saved('products', result, p.id)
     },
     deleteProduct: (id, userId) => mutate((db) => {
       const p = db.products.find((x) => x.id === id)
@@ -358,13 +405,15 @@ export const useDB = create<DBState>((set, get) => {
         const ex = c.id ? db.customers.find((x) => x.id === c.id) : undefined
         if (ex) { Object.assign(ex, c); result = ex }
         else {
-          const nc: Customer = { id: uid('c'), name: c.name || 'Walk-in customer', phone: c.phone || '', email: c.email, notes: c.notes, loyaltyPoints: c.loyaltyPoints ?? 0, storeCredit: c.storeCredit ?? 0, totalSpent: 0, visits: 0, tags: c.tags ?? [], createdAt: nowISO(), address: c.address, birthday: c.birthday }
+          const nc: Customer = { id: uid('c'), name: c.name || 'Walk-in customer', phone: c.phone || '', email: c.email, notes: c.notes, storeCredit: c.storeCredit ?? 0, totalSpent: 0, visits: 0, tags: c.tags ?? [], createdAt: nowISO(), address: c.address, farm: c.farm, birthday: c.birthday }
           db.customers.push(nc)
           result = nc
         }
+        // a customer has an address or a farm, never both: the farm wins when both are sent
+        if (result.farm) result.address = undefined
         pushLog(db, { userId, action: ex ? 'customer.updated' : 'customer.created', entity: 'customer', entityId: result.id, description: `${ex ? 'Updated' : 'Created'} customer ${result.name}`, severity: 'info' })
       })
-      return result
+      return saved('customers', result, c.id)
     },
     deleteCustomer: (id, userId) => mutate((db) => {
       const c = db.customers.find((x) => x.id === id)
@@ -392,7 +441,7 @@ export const useDB = create<DBState>((set, get) => {
         }
         pushLog(db, { userId: actorId, action: ex ? 'staff.updated' : 'staff.created', entity: 'user', entityId: result.id, description: `${ex ? 'Updated' : 'Created'} staff member ${result.name} (${result.role})`, severity: 'info' })
       })
-      return result
+      return saved('users', result, u.id)
     },
     deleteUser: (id, actorId) => mutate((db) => {
       const u = db.users.find((x) => x.id === id)
@@ -408,7 +457,6 @@ export const useDB = create<DBState>((set, get) => {
       else {
         const id = uid('reg')
         db.registers.push({ id, name: r.name || `Register ${db.registers.length + 1}`, location: r.location || '', active: r.active ?? true, color: r.color || '#2563eb' })
-        db.displays.push({ registerId: id, phase: 'idle', updatedAt: nowISO() })
       }
       pushLog(db, { userId, action: ex ? 'register.updated' : 'register.created', entity: 'register', entityId: r.id, description: `${ex ? 'Updated' : 'Created'} ${r.name ?? ex?.name}`, severity: 'info' })
     }),
@@ -421,11 +469,11 @@ export const useDB = create<DBState>((set, get) => {
         db.shifts.push(s)
         const reg = db.registers.find((x) => x.id === registerId)
         pushLog(db, { userId, action: 'shift.opened', entity: 'shift', entityId: s.id, description: `Opened ${reg?.name ?? registerId} with float ${db.settings.currencySymbol}${openingFloat.toFixed(2)}`, severity: 'info', registerId })
-        touchDisplay(db, registerId, 'idle')
       })
-      return s
+      // return the saved shift, not the draft used inside mutate()
+      return get().db.shifts.find((x) => x.registerId === registerId && x.status === 'open') ?? s
     },
-    closeShift: (shiftId, closingCount, userId, notes) => {
+    closeShift: (shiftId, closingCount, userId, notes, denominations) => {
       let s: Shift | undefined
       mutate((db) => {
         s = db.shifts.find((x) => x.id === shiftId)
@@ -435,8 +483,9 @@ export const useDB = create<DBState>((set, get) => {
         s.expectedCash = round2(s.openingFloat + s.cashSales - Math.abs(s.refundsTotal) * 0 + ins - outs)
         // refunds paid in cash reduce expected cash: approximate via cash refunds recorded in transactions
         const cashRefunds = db.transactions.filter((t) => t.shiftId === s!.id && t.type === 'refund').reduce((a, t) => a + t.payments.filter((p) => p.method === 'cash').reduce((b, p) => b + p.amount, 0), 0)
-        s.expectedCash = round2(s.expectedCash + cashRefunds)
+        s.expectedCash = round2(s.expectedCash + cashRefunds + (s.invoiceCash ?? 0))
         s.closingCount = closingCount
+        if (denominations) s.closingDenominations = denominations
         s.difference = round2(closingCount - s.expectedCash)
         s.closedAt = nowISO()
         s.status = 'closed'
@@ -446,9 +495,8 @@ export const useDB = create<DBState>((set, get) => {
         if (Math.abs(s.difference) >= 5) pushAlert(db, { type: 'shift_variance', title: 'Cash drawer variance', message: `${reg?.name} closed with ${s.difference > 0 ? 'surplus' : 'shortage'} of ${db.settings.currencySymbol}${Math.abs(s.difference).toFixed(2)} (${findUserName(db, s.userId)})`, severity: 'warning', link: '/admin/shifts' })
         // clear active cart on close
         db.carts = db.carts.filter((c) => !(c.registerId === s!.registerId && !c.heldAt))
-        touchDisplay(db, s.registerId, 'idle')
       })
-      return s
+      return get().db.shifts.find((x) => x.id === shiftId)
     },
     cashMovement: (shiftId, type, amount, reason, userId) => mutate((db) => {
       const s = db.shifts.find((x) => x.id === shiftId)
@@ -463,7 +511,7 @@ export const useDB = create<DBState>((set, get) => {
       if (existing) return existing
       let cart!: Cart
       mutate((db) => { cart = ensureActiveCart(db, registerId, userId) })
-      return cart
+      return saved('carts', cart)
     },
     addToCart: (registerId, userId, productId, qty = 1, serial) => {
       let res: { ok: boolean; message?: string } = { ok: true }
@@ -488,7 +536,6 @@ export const useDB = create<DBState>((set, get) => {
           else cart.lines.push({ id: uid('ln'), productId, name: p.name, sku: p.sku, emoji: p.emoji, unitPrice: p.price, originalPrice: p.price, qty, taxable: p.taxable })
         }
         cart.updatedAt = nowISO()
-        autoPhase(db, registerId)
       })
       return res
     },
@@ -499,14 +546,12 @@ export const useDB = create<DBState>((set, get) => {
       Object.assign(line, patch)
       if (line.qty <= 0) cart.lines = cart.lines.filter((l) => l.id !== lineId)
       cart.updatedAt = nowISO()
-      autoPhase(db, registerId)
     }),
     removeLine: (registerId, lineId) => mutate((db) => {
       const cart = db.carts.find((c) => c.registerId === registerId && !c.heldAt)
       if (!cart) return
       cart.lines = cart.lines.filter((l) => l.id !== lineId)
       cart.updatedAt = nowISO()
-      autoPhase(db, registerId)
     }),
     setCartDiscount: (registerId, discount) => mutate((db) => {
       const cart = db.carts.find((c) => c.registerId === registerId && !c.heldAt)
@@ -546,7 +591,6 @@ export const useDB = create<DBState>((set, get) => {
       if (!cart) return
       if (cart.lines.length) pushLog(db, { userId, action: 'cart.cleared', entity: 'cart', entityId: cart.id, description: `Cleared cart with ${cart.lines.length} line(s)${reason ? ` – ${reason}` : ''}`, severity: 'info', registerId })
       db.carts = db.carts.filter((c) => c.id !== cart.id)
-      touchDisplay(db, registerId, 'idle')
     }),
     holdCart: (registerId, userId, label) => mutate((db) => {
       const cart = db.carts.find((c) => c.registerId === registerId && !c.heldAt)
@@ -554,7 +598,6 @@ export const useDB = create<DBState>((set, get) => {
       cart.heldAt = nowISO()
       cart.label = label || `Hold ${db.carts.filter((c) => c.heldAt).length + 1}`
       pushLog(db, { userId, action: 'cart.held', entity: 'cart', entityId: cart.id, description: `Put sale on hold: ${cart.label} (${cart.lines.length} lines)`, severity: 'info', registerId })
-      touchDisplay(db, registerId, 'idle')
     }),
     recallCart: (registerId, userId, cartId) => mutate((db) => {
       const held = db.carts.find((c) => c.id === cartId)
@@ -566,7 +609,6 @@ export const useDB = create<DBState>((set, get) => {
       held.registerId = registerId
       held.userId = userId
       pushLog(db, { userId, action: 'cart.recalled', entity: 'cart', entityId: held.id, description: `Recalled held sale: ${held.label}`, severity: 'info', registerId })
-      autoPhase(db, registerId)
     }),
     deleteHeldCart: (cartId, userId) => mutate((db) => {
       const c = db.carts.find((x) => x.id === cartId)
@@ -586,9 +628,7 @@ export const useDB = create<DBState>((set, get) => {
         const promo = cart.promoCode ? db.promotions.find((p) => p.code === cart.promoCode) : undefined
         const totals = calcCart(cart, db.settings, promo, db.products)
         const customer = cart.customerId ? db.customers.find((c) => c.id === cart.customerId) : undefined
-        const redeem = Math.min(input.redeemPoints ?? 0, customer?.loyaltyPoints ?? 0)
-        const redeemValue = round2(redeem * db.settings.loyaltyPointValue)
-        const due = round2(totals.total - redeemValue)
+        const due = round2(totals.total)
         const paid = round2(input.payments.reduce((a, p) => a + p.amount, 0))
         if (paid + 0.005 < due) { res = { ok: false, message: `Payment short by ${db.settings.currencySymbol}${(due - paid).toFixed(2)}` }; return }
         // validate stock again
@@ -605,12 +645,11 @@ export const useDB = create<DBState>((set, get) => {
         const change = round2(Math.max(0, tendered - due))
         const lines = toTransactionLines(cart, totals, db.products)
         const number = nextTxNumber(db)
-        const loyaltyEarned = customer ? Math.floor(due * db.settings.loyaltyPointsPerCurrency) : 0
         const tx: Transaction = {
           id: uid('tx'), number, type: 'sale', status: 'completed', registerId: input.registerId, shiftId: shift.id, userId: input.userId, customerId: cart.customerId,
           lines, subtotal: totals.subtotal, discountTotal: totals.discountTotal, cartDiscount: cart.discount, promoCode: cart.promoCode, taxTotal: totals.tax, total: due,
           payments: input.payments.map((p) => ({ ...p, id: uid('pay'), createdAt: nowISO() })), change, note: input.note ?? cart.note, createdAt: nowISO(),
-          loyaltyEarned, loyaltyRedeemed: redeem, costTotal: round2(lines.reduce((a, l) => a + l.cost * l.qty, 0)),
+          costTotal: round2(lines.reduce((a, l) => a + l.cost * l.qty, 0)),
         }
         db.transactions.push(tx)
         // stock & serials
@@ -634,7 +673,6 @@ export const useDB = create<DBState>((set, get) => {
           customer.totalSpent = round2(customer.totalSpent + due)
           customer.visits++
           customer.lastVisitAt = nowISO()
-          customer.loyaltyPoints = customer.loyaltyPoints - redeem + loyaltyEarned
           if (credit > 0) customer.storeCredit = round2(customer.storeCredit - credit)
         }
         if (promo) promo.usageCount++
@@ -652,9 +690,8 @@ export const useDB = create<DBState>((set, get) => {
             pushAlert(db, { type: 'price_override', title: 'Price override', message: `${findUserName(db, input.userId)} changed ${l.name} from ${db.settings.currencySymbol}${l.originalPrice.toFixed(2)} to ${db.settings.currencySymbol}${l.unitPrice.toFixed(2)} on ${tx.number}`, severity: 'warning', link: `/admin/transactions/${tx.id}` })
           }
         })
-        // remove cart, display
+        // remove cart
         db.carts = db.carts.filter((c) => c.id !== cart.id)
-        touchDisplay(db, input.registerId, 'complete', { transactionId: tx.id })
         res = { ok: true, transaction: tx }
       })
       return res
@@ -665,6 +702,9 @@ export const useDB = create<DBState>((set, get) => {
         const orig = db.transactions.find((t) => t.id === input.transactionId)
         if (!orig || orig.type !== 'sale') { res = { ok: false, message: 'Original sale not found' }; return }
         if (orig.status === 'voided' || orig.status === 'refunded') { res = { ok: false, message: 'Transaction already fully refunded or voided' }; return }
+        // No money goes back to the customer: every return is paid into their store credit.
+        const customer = db.customers.find((c) => c.id === (orig.customerId ?? input.customerId))
+        if (!customer) { res = { ok: false, message: 'Choose the customer who receives the store credit' }; return }
         const shift = db.shifts.find((s) => s.registerId === input.registerId && s.status === 'open')
         const lines = input.lines.filter((l) => l.qty > 0).map((l) => {
           const ol = orig.lines.find((x) => x.id === l.lineId)!
@@ -679,11 +719,11 @@ export const useDB = create<DBState>((set, get) => {
         const total = -round2(lines.reduce((a, x) => a + x.per * x.qty, 0))
         const number = nextTxNumber(db)
         const tx: Transaction = {
-          id: uid('tx'), number, type: 'refund', status: 'completed', registerId: input.registerId, shiftId: shift?.id, userId: input.userId, customerId: orig.customerId,
+          id: uid('tx'), number, type: 'refund', status: 'completed', registerId: input.registerId, shiftId: shift?.id, userId: input.userId, customerId: customer.id,
           lines: lines.map((x) => ({ ...x.ol, id: uid('ln'), qty: -x.qty, lineTotal: -round2(x.per * x.qty), taxAmount: -round2(x.perTax * x.qty), discountAmount: -round2(x.perDisc * x.qty), refundedQty: 0 })),
           subtotal: -round2(lines.reduce((a, x) => a + x.ol.unitPrice * x.qty, 0)), discountTotal: -round2(lines.reduce((a, x) => a + x.perDisc * x.qty, 0)), taxTotal: -round2(lines.reduce((a, x) => a + x.perTax * x.qty, 0)),
-          total, payments: [{ id: uid('pay'), method: input.method, amount: total, createdAt: nowISO() }], change: 0, note: input.reason, createdAt: nowISO(), refundOf: orig.id,
-          loyaltyEarned: 0, loyaltyRedeemed: 0, costTotal: -round2(lines.reduce((a, x) => a + x.ol.cost * x.qty, 0)),
+          total, payments: [{ id: uid('pay'), method: 'store_credit', amount: total, createdAt: nowISO() }], change: 0, note: input.reason, createdAt: nowISO(), refundOf: orig.id,
+          costTotal: -round2(lines.reduce((a, x) => a + x.ol.cost * x.qty, 0)),
         }
         db.transactions.push(tx)
         lines.forEach((x) => {
@@ -702,13 +742,11 @@ export const useDB = create<DBState>((set, get) => {
         const allRefunded = orig.lines.every((l) => l.refundedQty >= l.qty)
         orig.status = allRefunded ? 'refunded' : 'partially_refunded'
         if (shift) { shift.refundsTotal = round2(shift.refundsTotal + total); shift.refundsCount++ }
-        const customer = orig.customerId ? db.customers.find((c) => c.id === orig.customerId) : undefined
-        if (customer) {
-          customer.totalSpent = round2(customer.totalSpent + total)
-          if (input.method === 'store_credit') customer.storeCredit = round2(customer.storeCredit + Math.abs(total))
-        }
+        if (!orig.customerId) orig.customerId = customer.id
+        customer.totalSpent = round2(customer.totalSpent + total)
+        customer.storeCredit = round2(customer.storeCredit + Math.abs(total))
         const big = Math.abs(total) >= db.settings.largeRefundThreshold
-        pushLog(db, { userId: input.userId, action: 'refund.completed', entity: 'transaction', entityId: tx.id, description: `Refund ${tx.number} for ${orig.number} · ${db.settings.currencySymbol}${Math.abs(total).toFixed(2)} via ${input.method} – ${input.reason}${input.approvedBy ? ` · approved by ${findUserName(db, input.approvedBy)}` : ''}`, severity: big ? 'warning' : 'info', registerId: input.registerId, meta: { approvedBy: input.approvedBy } })
+        pushLog(db, { userId: input.userId, action: 'refund.completed', entity: 'transaction', entityId: tx.id, description: `Refund ${tx.number} for ${orig.number} · ${db.settings.currencySymbol}${Math.abs(total).toFixed(2)} to ${customer.name}'s store credit – ${input.reason}${input.approvedBy ? ` · approved by ${findUserName(db, input.approvedBy)}` : ''}`, severity: big ? 'warning' : 'info', registerId: input.registerId, meta: { approvedBy: input.approvedBy } })
         if (big) pushAlert(db, { type: 'large_refund', title: 'Large refund processed', message: `${findUserName(db, input.userId)} refunded ${db.settings.currencySymbol}${Math.abs(total).toFixed(2)} on ${orig.number}`, severity: 'warning', link: `/admin/transactions/${tx.id}` })
         res = { ok: true, transaction: tx }
       })
@@ -742,7 +780,12 @@ export const useDB = create<DBState>((set, get) => {
           })
         }
         const customer = tx.customerId ? db.customers.find((c) => c.id === tx.customerId) : undefined
-        if (customer) { customer.totalSpent = round2(customer.totalSpent - tx.total); customer.loyaltyPoints = Math.max(0, customer.loyaltyPoints - tx.loyaltyEarned + tx.loyaltyRedeemed) }
+        if (customer) {
+          customer.totalSpent = round2(customer.totalSpent - tx.total)
+          // store credit spent on the voided sale goes back to the customer
+          const creditUsed = tx.payments.filter((p) => p.method === 'store_credit').reduce((a, p) => a + p.amount, 0)
+          if (creditUsed > 0) customer.storeCredit = round2(customer.storeCredit + creditUsed)
+        }
         pushLog(db, { userId, action: 'sale.voided', entity: 'transaction', entityId: tx.id, description: `Voided ${tx.number} (${db.settings.currencySymbol}${tx.total.toFixed(2)}) – ${reason}${approvedBy ? ` · approved by ${findUserName(db, approvedBy)}` : ''}`, severity: 'critical', registerId: tx.registerId })
         pushAlert(db, { type: 'void', title: 'Transaction voided', message: `${findUserName(db, userId)} voided ${tx.number} for ${db.settings.currencySymbol}${tx.total.toFixed(2)} – ${reason}`, severity: 'critical', link: `/admin/transactions/${tx.id}` })
         res = { ok: true }
@@ -750,8 +793,121 @@ export const useDB = create<DBState>((set, get) => {
       return res
     },
 
-    // ── Display ──────────────────────────────────────────────────────────
-    setDisplay: (registerId, phase, extra) => mutate((db) => touchDisplay(db, registerId, phase, extra)),
+    // ── Customer invoices (phones and tablets on account) ────────────────
+    createInvoice: (input) => {
+      let res: { ok: boolean; invoice?: Invoice; payment?: InvoicePayment; message?: string } = { ok: false, message: 'Unknown error' }
+      let done: { invoiceId: ID; paymentId?: ID } | undefined
+      mutate((db) => {
+        const customer = db.customers.find((c) => c.id === input.customerId)
+        if (!customer) { res = { ok: false, message: 'Customer not found' }; return }
+        const items = input.items.filter((i) => i.description.trim() && i.qty > 0)
+        if (!items.length) { res = { ok: false, message: 'Add at least one item' }; return }
+        // stock check for catalog items
+        for (const it of items) {
+          if (!it.productId) continue
+          const p = db.products.find((x) => x.id === it.productId)
+          if (!p) { res = { ok: false, message: `Product missing: ${it.description}` }; return }
+          if (p.categoryId !== 'cat_service' && p.stock < it.qty) { res = { ok: false, message: `Only ${p.stock} in stock for ${p.name}` }; return }
+        }
+        const totals = invoiceTotals(items, db.settings)
+        const down = round2(Math.max(0, input.downPayment))
+        if (down > totals.total + 0.005) { res = { ok: false, message: 'Down payment is more than the invoice total' }; return }
+        const financed = round2(totals.total - down)
+        if (financed > 0.005 && !(input.installment > 0)) { res = { ok: false, message: 'Enter the amount of each payment' }; return }
+        if (down > 0 && input.downMethod === 'store_credit' && customer.storeCredit + 0.005 < down) { res = { ok: false, message: 'Not enough store credit for the down payment' }; return }
+        const now = nowISO()
+        const inv: Invoice = {
+          id: uid('inv'), number: nextDocNumber(db, 'INV'), customerId: customer.id, status: 'open',
+          items: items.map((i) => ({ ...i, id: uid('ii'), description: i.description.trim(), serial: i.serial?.trim() || undefined, unitPrice: round2(i.unitPrice) })),
+          subtotal: totals.subtotal, tax: totals.tax, total: totals.total, payments: [], paid: 0, balance: totals.total,
+          frequency: input.frequency, installment: financed > 0.005 ? round2(Math.min(input.installment, financed)) : 0, firstDueAt: input.firstDueAt.slice(0, 10),
+          notes: input.notes?.trim() || undefined, userId: input.userId, registerId: input.registerId, createdAt: now,
+        }
+        let payment: InvoicePayment | undefined
+        if (down > 0) {
+          const shiftId = bookInvoicePayment(db, input.registerId, input.downMethod, down)
+          payment = { id: uid('ipay'), number: nextDocNumber(db, 'PAY'), kind: 'down', amount: down, method: input.downMethod, reference: input.downReference?.trim() || undefined, userId: input.userId, registerId: input.registerId, shiftId, createdAt: now }
+          inv.payments.push(payment)
+          inv.paid = down
+          inv.balance = round2(totals.total - down)
+          if (input.downMethod === 'store_credit') customer.storeCredit = round2(customer.storeCredit - down)
+          customer.totalSpent = round2(customer.totalSpent + down)
+        }
+        if (inv.balance <= 0.005) { inv.balance = 0; inv.status = 'paid'; inv.paidAt = now }
+        // the device leaves the shop now
+        for (const it of inv.items) {
+          if (!it.productId) continue
+          const p = db.products.find((x) => x.id === it.productId)!
+          if (p.categoryId !== 'cat_service') moveStock(db, p.id, -it.qty, 'sale', input.userId, `Invoice ${inv.number}`, inv.id, it.serial)
+          if (it.serial) p.serials = p.serials.filter((x) => x !== it.serial)
+          p.soldCount += it.qty
+        }
+        customer.visits++
+        customer.lastVisitAt = now
+        db.invoices.push(inv)
+        pushLog(db, { userId: input.userId, action: 'invoice.created', entity: 'invoice', entityId: inv.id, description: `Invoice ${inv.number} for ${customer.name} · ${inv.items.map((i) => i.description).join(', ')} · ${sym(db)}${inv.total.toFixed(2)}${down > 0 ? ` · ${sym(db)}${down.toFixed(2)} down` : ''}${inv.balance > 0 ? ` · ${sym(db)}${inv.installment.toFixed(2)} ${inv.frequency}` : ''}`, severity: 'info', registerId: input.registerId, meta: { total: inv.total, balance: inv.balance } })
+        done = { invoiceId: inv.id, paymentId: payment?.id }
+      })
+      return settled(done, res)
+    },
+    payInvoice: (input) => {
+      let res: { ok: boolean; invoice?: Invoice; payment?: InvoicePayment; message?: string } = { ok: false, message: 'Unknown error' }
+      let done: { invoiceId: ID; paymentId?: ID } | undefined
+      mutate((db) => {
+        const inv = db.invoices.find((i) => i.id === input.invoiceId)
+        if (!inv) { res = { ok: false, message: 'Invoice not found' }; return }
+        if (inv.status !== 'open') { res = { ok: false, message: inv.status === 'paid' ? 'This invoice is already paid in full' : 'This invoice was voided' }; return }
+        const amount = round2(input.amount)
+        if (!(amount > 0)) { res = { ok: false, message: 'Enter the amount received' }; return }
+        if (amount > inv.balance + 0.005) { res = { ok: false, message: `The balance is only ${sym(db)}${inv.balance.toFixed(2)}` }; return }
+        const customer = db.customers.find((c) => c.id === inv.customerId)
+        if (input.method === 'store_credit' && (!customer || customer.storeCredit + 0.005 < amount)) { res = { ok: false, message: 'Not enough store credit' }; return }
+        const now = nowISO()
+        const shiftId = bookInvoicePayment(db, input.registerId, input.method, amount)
+        const payment: InvoicePayment = { id: uid('ipay'), number: nextDocNumber(db, 'PAY'), kind: 'installment', amount, method: input.method, reference: input.reference?.trim() || undefined, note: input.note?.trim() || undefined, userId: input.userId, registerId: input.registerId, shiftId, createdAt: now }
+        inv.payments.push(payment)
+        inv.paid = round2(inv.paid + amount)
+        inv.balance = round2(Math.max(0, inv.total - inv.paid))
+        if (inv.balance <= 0.005) { inv.balance = 0; inv.status = 'paid'; inv.paidAt = now }
+        if (customer) {
+          if (input.method === 'store_credit') customer.storeCredit = round2(customer.storeCredit - amount)
+          customer.totalSpent = round2(customer.totalSpent + amount)
+          customer.lastVisitAt = now
+        }
+        pushLog(db, { userId: input.userId, action: 'invoice.payment', entity: 'invoice', entityId: inv.id, description: `Payment ${payment.number} of ${sym(db)}${amount.toFixed(2)} (${input.method.replace('_', ' ')}) on ${inv.number} · ${customer?.name ?? 'customer'} · balance ${sym(db)}${inv.balance.toFixed(2)}`, severity: 'info', registerId: input.registerId, meta: { amount, balance: inv.balance } })
+        if (inv.status === 'paid') pushLog(db, { userId: input.userId, action: 'invoice.paid', entity: 'invoice', entityId: inv.id, description: `Invoice ${inv.number} paid in full by ${customer?.name ?? 'customer'}`, severity: 'info', registerId: input.registerId })
+        done = { invoiceId: inv.id, paymentId: payment?.id }
+      })
+      return settled(done, res)
+    },
+    voidInvoice: (invoiceId, userId, reason, restock) => {
+      let res: { ok: boolean; credited?: number; message?: string } = { ok: false, message: 'Unknown error' }
+      mutate((db) => {
+        const inv = db.invoices.find((i) => i.id === invoiceId)
+        if (!inv) { res = { ok: false, message: 'Invoice not found' }; return }
+        if (inv.status === 'void') { res = { ok: false, message: 'Invoice already voided' }; return }
+        const customer = db.customers.find((c) => c.id === inv.customerId)
+        const credited = inv.paid
+        inv.status = 'void'
+        inv.voidedAt = nowISO()
+        inv.voidReason = reason
+        // what the customer already paid is never handed back as money: it becomes store credit
+        if (customer && credited > 0) customer.storeCredit = round2(customer.storeCredit + credited)
+        for (const it of inv.items) {
+          const p = it.productId ? db.products.find((x) => x.id === it.productId) : undefined
+          if (!p) continue
+          p.soldCount -= it.qty
+          if (restock && p.categoryId !== 'cat_service') {
+            moveStock(db, p.id, it.qty, 'refund', userId, `Void ${inv.number}`, inv.id, it.serial)
+            if (it.serial && p.trackSerial) p.serials.push(it.serial)
+          }
+        }
+        pushLog(db, { userId, action: 'invoice.voided', entity: 'invoice', entityId: inv.id, description: `Voided invoice ${inv.number} (${customer?.name ?? 'customer'}) – ${reason}${credited > 0 ? ` · ${sym(db)}${credited.toFixed(2)} moved to store credit` : ''}`, severity: 'critical', registerId: inv.registerId })
+        pushAlert(db, { type: 'void', title: 'Invoice voided', message: `${findUserName(db, userId)} voided ${inv.number} for ${customer?.name ?? 'customer'} – ${reason}`, severity: 'critical', link: '/admin/invoices' })
+        res = { ok: true, credited }
+      })
+      return res
+    },
 
     // ── Promotions ───────────────────────────────────────────────────────
     upsertPromotion: (p, userId) => mutate((db) => {
@@ -779,7 +935,7 @@ export const useDB = create<DBState>((set, get) => {
         }
         pushLog(db, { userId, action: ex ? 'po.updated' : 'po.created', entity: 'purchase_order', entityId: result.id, description: `${ex ? 'Updated' : 'Created'} purchase order ${result.number}`, severity: 'info' })
       })
-      return result
+      return saved('purchaseOrders', result, po.id)
     },
     setPOStatus: (id, status, userId) => mutate((db) => {
       const po = db.purchaseOrders.find((x) => x.id === id)
@@ -825,7 +981,7 @@ export const useDB = create<DBState>((set, get) => {
         }
         pushLog(db, { userId, action: ex ? 'repair.updated' : 'repair.created', entity: 'repair', entityId: result.id, description: `${ex ? 'Updated' : 'Opened'} repair ticket ${result.number} – ${result.device}: ${result.issue}`, severity: 'info' })
       })
-      return result
+      return saved('repairs', result, t.id)
     },
     setRepairStatus: (id, status, userId, note) => mutate((db) => {
       const t = db.repairs.find((x) => x.id === id)
@@ -880,12 +1036,10 @@ export const useDB = create<DBState>((set, get) => {
         Object.assign(db.settings, {
           storeName: input.storeName.trim(), tagline: input.tagline?.trim() ?? db.settings.tagline, address: input.address?.trim() ?? '', phone: input.phone?.trim() ?? '', email: input.email?.trim() ?? '',
           currency: input.currency, currencySymbol: input.currencySymbol, locale: input.locale, taxName: input.taxName.trim() || 'Tax', taxRate: input.taxRate, taxInclusive: input.taxInclusive,
-          numberPrefix: input.numberPrefix.trim().toUpperCase() || 'INV',
+          numberPrefix: input.numberPrefix.trim().toUpperCase() || 'TXN',
           receiptHeader: `Thank you for shopping at ${input.storeName.trim()}!`,
-          displayIdleMessages: [`Welcome to ${input.storeName.trim()} 👋`, 'Ask our team about phone protection and repairs'],
         } satisfies Partial<Settings>)
         db.registers = makeRegisters(input.registers)
-        db.displays = db.registers.map((r) => ({ registerId: r.id, phase: 'idle' as const, updatedAt: now }))
         db.demo = false
         db.seededAt = now
         pushLog(db, { userId: owner.id, userName: owner.name, action: 'system.setup', entity: 'system', description: `Store "${db.settings.storeName}" set up with ${db.registers.length} register${db.registers.length === 1 ? '' : 's'}`, severity: 'warning' })
@@ -893,7 +1047,7 @@ export const useDB = create<DBState>((set, get) => {
       })
       const st = get().db.settings
       configureCurrency(st.locale, st.currency)
-      return result
+      return saved('users', result)
     },
     startFresh: () => {
       const db = buildBlank()
@@ -909,7 +1063,7 @@ export const useDB = create<DBState>((set, get) => {
     },
     importDatabase: (db) => {
       if (!db || typeof db !== 'object' || !Array.isArray(db.products) || !db.settings) return false
-      const next = { ...db, version: DB_VERSION }
+      const next: Database = { ...db, version: DB_VERSION, invoices: Array.isArray(db.invoices) ? db.invoices : [], settings: { ...db.settings, invoiceTerms: db.settings.invoiceTerms ?? '', nextInvoiceNumber: db.settings.nextInvoiceNumber || 1, nextPaymentNumber: db.settings.nextPaymentNumber || 1 } }
       configureCurrency(next.settings.locale, next.settings.currency)
       set({ db: next })
       persist(next)

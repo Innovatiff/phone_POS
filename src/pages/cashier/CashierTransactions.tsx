@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { Printer, RotateCcw, Ban, Search, Receipt as ReceiptIcon, Minus, Plus } from 'lucide-react'
-import type { PaymentMethod, Transaction } from '@/lib/types'
+import type { Transaction } from '@/lib/types'
 import { useDB } from '@/store/db'
 import { hasPerm, useCashierUser, useSession } from '@/store/session'
 import { Avatar, Badge, Card, DataTable, Drawer, EmptyState, Field, Input, KV, Modal, PageHeader, Segmented, Select, Textarea, Toggle, confirm, statusTone, toast, type Column } from '@/components/ui'
 import { Receipt, printReceipt } from '@/components/Receipt'
+import { CreditTarget } from '@/components/CreditTarget'
 import { PAYMENT_LABELS } from '@/lib/pos'
 import { cx, daysAgo, fmtDateTime, fmtTime, money, sameDay, titleCase } from '@/lib/utils'
 import { requestManagerPin } from './shared'
@@ -135,10 +136,9 @@ function RefundModal({ tx, registerId, onClose, onDone }: { tx: Transaction; reg
   const customer = useDB((s) => (tx.customerId ? s.db.customers.find((c) => c.id === tx.customerId) : undefined))
   const refund = useDB((s) => s.refund)
   const [lines, setLines] = useState(() => tx.lines.map((l) => ({ lineId: l.id, qty: 0, restock: true, max: l.qty - l.refundedQty })))
-  const [method, setMethod] = useState<PaymentMethod>(tx.payments[0]?.method === 'store_credit' ? 'store_credit' : tx.payments[0]?.method ?? 'cash')
+  const [creditTo, setCreditTo] = useState('')
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
-  useEffect(() => { if (method === 'store_credit' && !customer) setMethod('cash') }, [method, customer])
 
   const amount = lines.reduce((a, r) => { const ol = tx.lines.find((l) => l.id === r.lineId)!; return a + (ol.lineTotal / ol.qty) * r.qty }, 0)
   const setQty = (id: string, qty: number) => setLines(lines.map((r) => (r.lineId === id ? { ...r, qty: Math.max(0, Math.min(r.max, qty)) } : r)))
@@ -146,24 +146,25 @@ function RefundModal({ tx, registerId, onClose, onDone }: { tx: Transaction; reg
   const submit = async () => {
     if (busy) return
     if (!lines.some((r) => r.qty > 0)) { toast.error('Select at least one item to refund'); return }
+    if (!customer && !creditTo) { toast.error('Choose the customer who receives the store credit'); return }
     if (!reason.trim()) { toast.error('A reason is required'); return }
     let approvedBy: string | undefined
     if (settings.requireManagerForRefund && !hasPerm(user, 'refund')) {
-      const m = await requestManagerPin('refund', 'Refund approval', `Refund ${money(amount)} on ${tx.number}`)
+      const m = await requestManagerPin('refund', 'Refund approval', `Refund ${money(amount)} to store credit on ${tx.number}`)
       if (!m) return
       approvedBy = m.id
     }
     setBusy(true)
-    const res = refund({ transactionId: tx.id, registerId, userId: user.id, approvedBy, lines: lines.filter((r) => r.qty > 0).map(({ lineId, qty, restock }) => ({ lineId, qty, restock })), method, reason: reason.trim() })
+    const res = refund({ transactionId: tx.id, registerId, userId: user.id, approvedBy, lines: lines.filter((r) => r.qty > 0).map(({ lineId, qty, restock }) => ({ lineId, qty, restock })), customerId: customer?.id ?? creditTo, reason: reason.trim() })
     setBusy(false)
     if (!res.ok || !res.transaction) { toast.error(res.message ?? 'Refund failed'); return }
-    toast.success(`Refunded ${money(Math.abs(res.transaction.total))} · ${res.transaction.number}`)
+    toast.success(`${money(Math.abs(res.transaction.total))} added to store credit · ${res.transaction.number}`)
     onDone(res.transaction)
   }
 
   return (
     <Modal open onClose={onClose} size="md" title={`Refund ${tx.number}`} subtitle="Pick the items and quantities to return"
-      footer={<><button className="btn-secondary" onClick={onClose}>Cancel</button><button className="btn-danger" disabled={busy || amount <= 0} onClick={submit}><RotateCcw size={15} /> Refund {money(amount)}</button></>}>
+      footer={<><button className="btn-secondary" onClick={onClose}>Cancel</button><button className="btn-danger" disabled={busy || amount <= 0} onClick={submit}><RotateCcw size={15} /> Credit {money(amount)}</button></>}>
       <div className="space-y-4 pb-2">
         <ul className="divide-y divide-slate-100 rounded-lg border border-slate-100">
           {lines.map((r) => {
@@ -186,15 +187,8 @@ function RefundModal({ tx, registerId, onClose, onDone }: { tx: Transaction; reg
           })}
         </ul>
         <div className="flex justify-end"><button className="text-xs text-brand-600 font-medium" onClick={() => setLines(lines.map((r) => ({ ...r, qty: r.max })))}>Refund everything</button></div>
-        <div className="grid grid-cols-2 gap-3">
-          <Field label="Refund method">
-            <Select value={method} onChange={(e) => setMethod(e.target.value as PaymentMethod)}>
-              <option value="cash">Cash</option><option value="card">Card</option><option value="mobile">Mobile Pay</option>{customer && <option value="store_credit">Store credit ({customer.name.split(' ')[0]})</option>}<option value="bank_transfer">Bank transfer</option>
-            </Select>
-          </Field>
-          <Field label="Amount"><div className="input bg-slate-50 font-semibold tabular-nums text-red-600">−{money(amount)}</div></Field>
-        </div>
-        <Field label="Reason" required><Textarea autoFocus value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Faulty on arrival, changed mind, wrong model…" className="min-h-[64px]" /></Field>
+        <CreditTarget fixed={customer} value={creditTo} onChange={setCreditTo} amount={amount} userId={user.id} />
+        <Field label="Reason" required><Textarea value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Faulty on arrival, changed mind, wrong model…" className="min-h-[64px]" /></Field>
         {settings.requireManagerForRefund && !hasPerm(user, 'refund') && <div className="text-xs text-amber-700 bg-amber-50 rounded-lg px-3 py-2">A manager PIN will be requested to approve this refund.</div>}
       </div>
     </Modal>

@@ -71,7 +71,7 @@ function ConnectDevice() {
         <form onSubmit={submit} className="w-full max-w-md rounded-3xl bg-white text-slate-900 shadow-pop p-8 fade-up">
           <div className="w-12 h-12 rounded-2xl bg-brand-600/10 text-brand-600 flex items-center justify-center"><Cloud size={22} /></div>
           <h1 className="text-2xl font-bold mt-4">Connect this device</h1>
-          <p className="text-sm text-slate-500 mt-1">Sign in with the <b>store account</b> to link this computer, tablet or display to your store's database. You only do this once per device; staff then sign in with their own PIN or password.</p>
+          <p className="text-sm text-slate-500 mt-1">Sign in with the <b>store account</b> to link this computer or tablet to your store's database. You only do this once per device; staff then sign in with their own PIN or password.</p>
           <label className="block mt-6">
             <span className="label">Store account email</span>
             <div className="relative"><Mail size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" /><input className="input pl-9" value={email} onChange={(e) => setEmail(e.target.value)} type="email" autoFocus autoComplete="username" /></div>

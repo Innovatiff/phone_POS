@@ -1,11 +1,13 @@
 import type {
   Database, User, Category, Brand, Supplier, Product, Customer, Register, Shift, Transaction, StockMovement,
   ActivityLog, Promotion, PurchaseOrder, RepairTicket, Alert, Settings, TransactionLine, Payment, PaymentMethod,
+  Invoice, InvoicePayment,
 } from '@/lib/types'
+import { addPeriods, invoiceTotals, isoDay } from '@/lib/invoices'
 import { calcCart } from '@/lib/pos'
 import { generateBarcode, generateIMEI, pad, rng, round2, uid } from '@/lib/utils'
 
-export const DB_VERSION = 3
+export const DB_VERSION = 4
 
 const ALL_PERMS = ['sell','refund','discount','price_override','void','cash_drawer','reports','catalog','inventory','customers','staff','settings'] as const
 
@@ -24,28 +26,21 @@ export const DEFAULT_SETTINGS: Settings = {
   taxInclusive: false,
   receiptHeader: 'Thank you for shopping at Phone man!',
   receiptFooter: 'Returns accepted within 14 days with receipt. Phones must be in original condition.',
-  loyaltyPointsPerCurrency: 1,
-  loyaltyPointValue: 0.01,
   lowStockDefault: 5,
   cashierMaxDiscountPercent: 15,
   requireManagerForRefund: true,
   requireManagerForVoid: true,
   largeRefundThreshold: 300,
   largeDiscountThreshold: 20,
-  displayIdleMessages: [
-    'Welcome to Phone man 👋',
-    'Ask about our 12-month warranty on all phones',
-    'Trade in your old phone and save up to $250',
-    'Screen repairs while you wait — from $49',
-  ],
-  displayShowPromotions: true,
-  displayAccent: '#2563eb',
   autoPrintReceipt: false,
   openingFloatDefault: 200,
   numberPrefix: 'PM',
   nextTransactionNumber: 1,
   nextPONumber: 1,
   nextRepairNumber: 1,
+  nextInvoiceNumber: 1,
+  nextPaymentNumber: 1,
+  invoiceTerms: 'Payments are due every two weeks on the dates shown. The device remains the property of the store until the balance is paid in full. No cash refunds: returns are credited to your store account.',
 }
 
 const iso = (d: Date) => d.toISOString()
@@ -225,8 +220,8 @@ export function buildSeed(): Database {
       name,
       phone: `+1 555 ${pad(rint(100, 999), 3)} ${pad(rint(1000, 9999), 4)}`,
       email: `${name.toLowerCase().replace(/[^a-z]+/g, '.')}@example.com`,
-      loyaltyPoints: 0,
       storeCredit: i % 9 === 0 ? rint(10, 80) : 0,
+      ...(i % 4 === 1 ? { farm: `${pick(['Green Valley', 'Sunrise', 'Maple Ridge', 'Riverbend', 'Golden Acres', 'Blue Heron'])} Farm` } : i % 4 === 3 ? { address: `${rint(10, 990)} ${pick(['Main St', 'Oak Ave', 'Concession Rd 4', 'County Rd 12', 'Mill St'])}` } : {}),
       totalSpent: 0,
       visits: 0,
       tags: i % 6 === 0 ? ['vip'] : i % 11 === 0 ? ['business'] : [],
@@ -342,11 +337,10 @@ export function buildSeed(): Database {
           ? (() => { const tendered = Math.ceil(totals.total / 10) * 10; return [{ id: uid('pay'), method: 'cash' as const, amount: totals.total, tendered, createdAt: iso(when) }] })()
           : [{ id: uid('pay'), method, amount: totals.total, cardLast4: method === 'card' ? pad(rint(0, 9999), 4) : undefined, reference: method === 'mobile' ? `MP-${pad(rint(0, 999999), 6)}` : undefined, createdAt: iso(when) }]
       const change = round2(payments.reduce((a, p) => a + (p.tendered ?? p.amount), 0) - totals.total)
-      const loyaltyEarned = customer ? Math.floor(totals.total * settings.loyaltyPointsPerCurrency) : 0
       const tx: Transaction = {
         id: uid('tx'), number: `${settings.numberPrefix}-${pad(txNo++)}`, type: 'sale', status: 'completed', registerId: shift.registerId, shiftId: shift.id,
         userId: cashier.id, customerId: customer?.id, lines: txLines, subtotal: totals.subtotal, discountTotal: totals.discountTotal, cartDiscount, taxTotal: totals.tax,
-        total: totals.total, payments, change, createdAt: iso(when), loyaltyEarned, loyaltyRedeemed: 0, costTotal: round2(txLines.reduce((a, l) => a + l.cost * l.qty, 0)),
+        total: totals.total, payments, change, createdAt: iso(when), costTotal: round2(txLines.reduce((a, l) => a + l.cost * l.qty, 0)),
       }
       transactions.push(tx)
       shift.salesTotal = round2(shift.salesTotal + tx.total)
@@ -359,7 +353,6 @@ export function buildSeed(): Database {
       if (customer) {
         customer.totalSpent = round2(customer.totalSpent + tx.total)
         customer.visits++
-        customer.loyaltyPoints += loyaltyEarned
         customer.lastVisitAt = tx.createdAt
       }
       txLines.forEach((l) => {
@@ -374,7 +367,7 @@ export function buildSeed(): Database {
       if (tx.discountTotal > 0) log(cashier.id, 'sale.discount', 'transaction', tx.id, `Discount of ${settings.currencySymbol}${tx.discountTotal.toFixed(2)} applied on ${tx.number}`, tx.createdAt, tx.discountTotal > 30 ? 'warning' : 'info', shift.registerId)
 
       // occasional refunds a few days later
-      if (r() < 0.045 && d < dayCount - 3) {
+      if (r() < 0.045 && d < dayCount - 3 && customer) {
         const refundWhen = addDays(when, rint(1, 5))
         if (refundWhen < now) {
           const rl = txLines[0]!
@@ -384,8 +377,8 @@ export function buildSeed(): Database {
           const rtx: Transaction = {
             id: uid('tx'), number: `${settings.numberPrefix}-${pad(txNo++)}`, type: 'refund', status: 'completed', registerId: shift.registerId, shiftId: undefined, userId: cashier.id, customerId: customer?.id,
             lines: refundLines, subtotal: -round2(rl.unitPrice), discountTotal: -round2(rl.discountAmount / rl.qty), taxTotal: refundLines[0]!.taxAmount, total: refundTotal,
-            payments: [{ id: uid('pay'), method: payments[0]!.method, amount: refundTotal, createdAt: iso(refundWhen) }], change: 0, createdAt: iso(refundWhen), refundOf: tx.id,
-            note: pick(['Customer changed mind', 'Defective on arrival', 'Wrong model purchased', 'Did not fit device']), loyaltyEarned: 0, loyaltyRedeemed: 0, costTotal: -rl.cost,
+            payments: [{ id: uid('pay'), method: 'store_credit' as const, amount: refundTotal, createdAt: iso(refundWhen) }], change: 0, createdAt: iso(refundWhen), refundOf: tx.id,
+            note: pick(['Customer changed mind', 'Defective on arrival', 'Wrong model purchased', 'Did not fit device']), costTotal: -rl.cost,
           }
           transactions.push(rtx)
           rl.refundedQty = 1
@@ -393,7 +386,8 @@ export function buildSeed(): Database {
           const p = products.find((x) => x.id === rl.productId)!
           p.soldCount -= 1
           if (p.categoryId !== 'cat_service') stockMovements.push({ id: uid('sm'), productId: p.id, type: 'refund', qty: 1, before: 0, after: 0, refId: rtx.id, userId: cashier.id, createdAt: rtx.createdAt, serial: rl.serial })
-          if (customer) customer.totalSpent = round2(customer.totalSpent + refundTotal)
+          customer.totalSpent = round2(customer.totalSpent + refundTotal)
+          customer.storeCredit = round2(customer.storeCredit + Math.abs(refundTotal))
           log(cashier.id, 'refund.completed', 'transaction', rtx.id, `Refund ${rtx.number} for ${tx.number} · ${settings.currencySymbol}${Math.abs(refundTotal).toFixed(2)} (${rtx.note})`, rtx.createdAt, Math.abs(refundTotal) > settings.largeRefundThreshold ? 'warning' : 'info', shift.registerId, { approvedBy: mgr })
         }
       }
@@ -447,7 +441,7 @@ export function buildSeed(): Database {
     { id: 'promo_1', name: 'Accessory Bundle – 20% off 2+', code: 'BUNDLE20', type: 'percent', value: 20, scope: 'category', targetIds: ['cat_cases', 'cat_charge'], minQty: 2, startsAt: iso(addDays(now, -30)), endsAt: iso(addDays(now, 30)), active: true, usageCount: 42, description: 'Buy any 2 cases or chargers and get 20% off.' },
     { id: 'promo_2', name: 'Screen Protector BOGO', code: 'BOGOGLASS', type: 'bogo', value: 0, scope: 'product', targetIds: ['p_040', 'p_041', 'p_042'], minQty: 2, startsAt: iso(addDays(now, -10)), endsAt: iso(addDays(now, 20)), active: true, usageCount: 17 },
     { id: 'promo_3', name: 'Back to School – $50 off tablets', code: 'SCHOOL50', type: 'fixed', value: 50, scope: 'category', targetIds: ['cat_tablets'], startsAt: iso(addDays(now, -60)), endsAt: iso(addDays(now, -20)), active: false, usageCount: 23 },
-    { id: 'promo_4', name: 'Loyalty Weekend – 10% storewide', code: 'LOYAL10', type: 'percent', value: 10, scope: 'all', targetIds: [], startsAt: iso(addDays(now, 3)), endsAt: iso(addDays(now, 5)), active: true, usageCount: 0 },
+    { id: 'promo_4', name: 'Customer Weekend – 10% storewide', code: 'WEEKEND10', type: 'percent', value: 10, scope: 'all', targetIds: [], startsAt: iso(addDays(now, 3)), endsAt: iso(addDays(now, 5)), active: true, usageCount: 0 },
   ]
 
   // ── Purchase orders ──────────────────────────────────────────────────────
@@ -492,6 +486,46 @@ export function buildSeed(): Database {
   ]
   settings.nextRepairNumber = repNo
 
+  // ── Customer invoices (phones on account, paid bi-weekly) ────────────────
+  const invoices: Invoice[] = []
+  let invNo = 1, payNo = 1
+  const today = isoDay(now)
+  const planSeeds: Array<[number, string, number, number, number, number, number]> = [
+    // [customer index, device, price, down payment, bi-weekly amount, days since sold, instalments paid]
+    [1, 'iPhone 15 128GB', 799, 150, 60, 70, 4],
+    [5, 'Samsung Galaxy A55 128GB', 449, 100, 50, 44, 3],
+    [9, 'iPad 10th Gen 64GB', 349, 50, 40, 58, 2],
+    [13, 'iPhone 13 128GB (Refurbished)', 429, 80, 45, 30, 2],
+    [17, 'Google Pixel 8a 128GB', 499, 100, 50, 86, 4],
+    [21, 'Samsung Galaxy Tab A9+', 219, 40, 30, 112, 6],
+  ]
+  planSeeds.forEach(([ci, device, price, down, per, daysAgo, paidCount]) => {
+    const customer = customers[ci]!
+    const created = addDays(now, -daysAgo); created.setHours(11, 20, 0, 0)
+    const cashier = cashiers[ci % cashiers.length]!
+    const t = invoiceTotals([{ qty: 1, unitPrice: price, taxable: true }], settings)
+    const firstDueAt = addPeriods(isoDay(created), 'biweekly', 1)
+    const pays: InvoicePayment[] = [{ id: uid('ipay'), number: `PAY-${pad(payNo++, 4)}`, kind: 'down', amount: down, method: 'cash', userId: cashier.id, registerId: 'reg_1', createdAt: iso(created) }]
+    for (let k = 0; k < paidCount; k++) {
+      const due = addPeriods(firstDueAt, 'biweekly', k)
+      if (due > today) break
+      const at = new Date(`${due}T${pad(rint(10, 17), 2)}:${pad(rint(0, 59), 2)}:00`)
+      pays.push({ id: uid('ipay'), number: `PAY-${pad(payNo++, 4)}`, kind: 'installment', amount: per, method: k % 3 === 2 ? 'card' : 'cash', userId: cashiers[(ci + k) % cashiers.length]!.id, registerId: 'reg_1', createdAt: iso(at) })
+    }
+    const paid = round2(pays.reduce((a, p) => a + p.amount, 0))
+    const balance = round2(Math.max(0, t.total - paid))
+    invoices.push({
+      id: uid('inv'), number: `INV-${pad(invNo++, 4)}`, customerId: customer.id, status: balance <= 0.005 ? 'paid' : 'open',
+      items: [{ id: uid('ii'), description: device, serial: generateIMEI(r), qty: 1, unitPrice: price, taxable: true }],
+      subtotal: t.subtotal, tax: t.tax, total: t.total, payments: pays, paid, balance, frequency: 'biweekly', installment: per, firstDueAt,
+      userId: cashier.id, registerId: 'reg_1', createdAt: iso(created), paidAt: balance <= 0.005 ? pays[pays.length - 1]!.createdAt : undefined,
+    })
+    customer.totalSpent = round2(customer.totalSpent + paid)
+    log(cashier.id, 'invoice.created', 'invoice', invoices[invoices.length - 1]!.id, `Invoice INV-${pad(invNo - 1, 4)} for ${customer.name} · ${device} · ${settings.currencySymbol}${t.total.toFixed(2)} on ${settings.currencySymbol}${per} bi-weekly`, iso(created), 'info', 'reg_1')
+  })
+  settings.nextInvoiceNumber = invNo
+  settings.nextPaymentNumber = payNo
+
   // ── Alerts ───────────────────────────────────────────────────────────────
   const alerts: Alert[] = []
   products.filter((p) => p.categoryId !== 'cat_service' && p.stock <= p.lowStockThreshold).forEach((p) => {
@@ -513,6 +547,6 @@ export function buildSeed(): Database {
     users, categories, brands, suppliers, products, customers, registers, shifts, transactions, stockMovements, activity,
     promotions, purchaseOrders, repairs, alerts, settings,
     carts: [],
-    displays: registers.map((rg) => ({ registerId: rg.id, phase: 'idle' as const, updatedAt: iso(now) })),
+    invoices,
   }
 }
