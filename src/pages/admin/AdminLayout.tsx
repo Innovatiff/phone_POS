@@ -7,6 +7,7 @@ import {
 import { useDB } from '@/store/db'
 import { useAdminUser, useSession } from '@/store/session'
 import { Avatar, Badge } from '@/components/ui'
+import { SaveStatus } from '@/components/SaveStatus'
 import { cx, money, fmtDateTime } from '@/lib/utils'
 
 const NAV: Array<{ to: string; label: string; icon: LucideIcon; group?: string }> = [
@@ -88,6 +89,7 @@ function Shell() {
             </div>
           </div>
           <div className="flex-1" />
+          <SaveStatus className="hidden md:inline-flex" />
           <button onClick={() => setCmd(true)} className="hidden sm:flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-sm text-slate-400 w-64 hover:bg-white">
             <Search size={15} /><span className="flex-1 text-left">Search anything…</span><span className="kbd">⌘K</span>
           </button>

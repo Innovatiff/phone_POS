@@ -10,7 +10,7 @@ import { useDB, useOpenShift } from '@/store/db'
 import { hasPerm, useCashierUser, useSession } from '@/store/session'
 import { Avatar, Badge, Card, DataTable, EmptyState, PageHeader, Segmented, StatCard, Tabs, type Column } from '@/components/ui'
 import { PAYMENT_LABELS } from '@/lib/pos'
-import { FREQUENCY_LABELS, accountSummary, invoiceDue, invoiceState, isoDay, type AccountSummary } from '@/lib/invoices'
+import { FREQUENCY_LABELS, NO_ACCOUNT, accountMap, invoiceDue, invoiceState, isoDay, type AccountSummary } from '@/lib/invoices'
 import { cx, fmtDate, fmtDateTime, money } from '@/lib/utils'
 import {
   CustomerFormModal, InvoiceDrawer, InvoiceFormModal, InvoiceStateBadge, PaymentModal, PlaceLine, dayLabel, printInvoice, printPayment, printStatement, useAccountTotals, type Actor,
@@ -20,6 +20,10 @@ import { requestManagerPin } from './shared'
 type Tab = 'customers' | 'invoices' | 'payments' | 'due'
 type CFilter = 'all' | 'owing' | 'overdue' | 'credit'
 type IFilter = 'open' | 'overdue' | 'paid' | 'void' | 'all'
+
+/** Rows drawn at once: with thousands of customers the rest is reached by searching. */
+const LIST_LIMIT = 80
+const DUE_LIMIT = 100
 
 export default function CashierCustomers() {
   const user = useCashierUser()!
@@ -43,11 +47,8 @@ export default function CashierCustomers() {
   const [docId, setDocId] = useState<string | undefined>()
 
   const today = isoDay()
-  const accounts = useMemo(() => {
-    const m = new Map<string, AccountSummary>()
-    db.customers.forEach((c) => m.set(c.id, accountSummary(db.invoices, c.id, today)))
-    return m
-  }, [db.customers, db.invoices, today])
+  const accounts = useMemo(() => accountMap(db.invoices, today), [db.invoices, today])
+  const customerById = useMemo(() => new Map(db.customers.map((c) => [c.id, c] as const)), [db.customers])
 
   const customers = useMemo(() => {
     const n = q.trim().toLowerCase()
@@ -60,7 +61,7 @@ export default function CashierCustomers() {
     const rank = (c: Customer) => { const st = accounts.get(c.id)?.state; return st === 'overdue' ? 0 : st === 'due' ? 1 : st === 'current' ? 2 : 3 }
     return [...list].sort((a, b) => rank(a) - rank(b) || (b.lastVisitAt ?? b.createdAt).localeCompare(a.lastVisitAt ?? a.createdAt))
   }, [db.customers, q, cFilter, accounts])
-  const selected = selectedId ? db.customers.find((c) => c.id === selectedId) : undefined
+  const selected = selectedId ? customerById.get(selectedId) : undefined
 
   const startSale = (c: Customer) => {
     getActiveCart(registerId, user.id)
@@ -89,10 +90,10 @@ export default function CashierCustomers() {
   }, [db.invoices, db.customers, q, iFilter, today])
   const paymentRows = useMemo(() => {
     const n = q.trim().toLowerCase()
-    return db.invoices.flatMap((i) => i.payments.map((p) => ({ id: p.id, p, i, c: db.customers.find((x) => x.id === i.customerId) })))
+    return db.invoices.flatMap((i) => i.payments.map((p) => ({ id: p.id, p, i, c: customerById.get(i.customerId) })))
       .filter((r) => !n || r.p.number.toLowerCase().includes(n) || r.i.number.toLowerCase().includes(n) || (r.c?.name ?? '').toLowerCase().includes(n))
       .sort((a, b) => b.p.createdAt.localeCompare(a.p.createdAt))
-  }, [db.invoices, db.customers, q])
+  }, [db.invoices, customerById, q])
   const dueRows = useMemo(() => db.customers.map((c) => ({ c, a: accounts.get(c.id)! })).filter((r) => r.a && r.a.dueNow > 0.005).sort((x, y) => y.a.overdueAmount - x.a.overdueAmount || y.a.dueNow - x.a.dueNow), [db.customers, accounts])
 
   const invoiceCols: Column<Invoice>[] = [
@@ -155,7 +156,7 @@ export default function CashierCustomers() {
         <div className="grid grid-cols-1 lg:grid-cols-[340px_1fr] gap-4 items-start">
           <Card padded={false} className="overflow-hidden">
             <ul className="divide-y divide-slate-100 max-h-[calc(100vh-330px)] min-h-[240px] overflow-y-auto">
-              {customers.map((c) => {
+              {customers.slice(0, LIST_LIMIT).map((c) => {
                 const a = accounts.get(c.id)
                 return (
                   <li key={c.id}>
@@ -174,12 +175,13 @@ export default function CashierCustomers() {
                   </li>
                 )
               })}
+              {customers.length > LIST_LIMIT && <li className="px-3.5 py-3 text-xs text-slate-500 text-center bg-slate-50">Showing {LIST_LIMIT} of {customers.length.toLocaleString()} customers. Search by name, phone or farm to find the others.</li>}
               {!customers.length && <li className="p-6"><EmptyState icon={<Users size={22} />} title="No customers found" description="Try a different search or add the customer." action={<button className="btn-primary" onClick={() => setEditing({ name: /\d/.test(q) ? '' : q, phone: /\d/.test(q) ? q : '' })}><UserPlus size={15} /> New customer</button>} /></li>}
             </ul>
           </Card>
 
           {selected ? (
-            <AccountPanel customer={selected} account={accounts.get(selected.id)!} onEdit={() => setEditing(selected)} onSell={() => startSale(selected)} onInvoice={() => setInvoiceFor(selected.id)}
+            <AccountPanel customer={selected} account={accounts.get(selected.id) ?? NO_ACCOUNT} onEdit={() => setEditing(selected)} onSell={() => startSale(selected)} onInvoice={() => setInvoiceFor(selected.id)}
               onPay={(invoiceId) => setPayFor({ customerId: selected.id, invoiceId })} onOpen={setDocId} />
           ) : (
             <Card><EmptyState icon={<FileText size={22} />} title="Select a customer" description="Their account opens here: what they owe, when the next payment is due, store credit, invoices and payment receipts." action={<div className="flex gap-2 justify-center"><button className="btn-secondary" onClick={() => setEditing({})}><UserPlus size={15} /> New customer</button><button className="btn-primary" onClick={() => setInvoiceFor('')}><FilePlus2 size={15} /> New invoice</button></div>} /></Card>
@@ -203,7 +205,7 @@ export default function CashierCustomers() {
         <Card padded={false} title={undefined}>
           {!dueRows.length ? <div className="p-6"><EmptyState icon={<CalendarClock size={22} />} title="Nothing is due today" description="Customers appear here on the day their bi-weekly payment is due, and stay until it is paid." /></div> : (
             <ul className="divide-y divide-slate-100">
-              {dueRows.map(({ c, a }) => (
+              {dueRows.slice(0, DUE_LIMIT).map(({ c, a }) => (
                 <li key={c.id} className="px-4 py-3 flex items-center gap-3 flex-wrap">
                   <Avatar name={c.name} color="#7c3aed" size={36} />
                   <button className="min-w-0 flex-1 text-left" onClick={() => openCustomer(c.id)}>
@@ -217,6 +219,7 @@ export default function CashierCustomers() {
                   <button className="btn-success" onClick={() => setPayFor({ customerId: c.id })}><HandCoins size={15} /> Receive payment</button>
                 </li>
               ))}
+            {dueRows.length > DUE_LIMIT && <li className="px-4 py-3 text-xs text-slate-500 text-center bg-slate-50">Showing the {DUE_LIMIT} most overdue of {dueRows.length.toLocaleString()} customers with a payment due. Find anyone else in the Customers tab.</li>}
             </ul>
           )}
         </Card>

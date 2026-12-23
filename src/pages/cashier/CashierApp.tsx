@@ -7,6 +7,7 @@ import { useCashierUser, useSession } from '@/store/session'
 import { Avatar, Badge, Card, EmptyState, Field, Input, Modal, PageHeader, Select, Textarea, statusTone, toast } from '@/components/ui'
 import { ago, cx, fmtDateTime, fmtTime, money, titleCase } from '@/lib/utils'
 import { Keypad, ManagerPinHost, PinDots, parseAmount, shake } from './shared'
+import { SaveStatus } from '@/components/SaveStatus'
 import Sell from './Sell'
 import CashierTransactions from './CashierTransactions'
 import CashierCustomers from './CashierCustomers'
@@ -313,6 +314,7 @@ function Layout() {
           </div>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
+          <SaveStatus compact className="mr-1" />
           <LiveClock className="hidden lg:block text-sm font-medium text-slate-600 tabular-nums mr-2" withDate />
           <button className="btn-ghost !px-2.5 relative" title="Held sales" onClick={() => navigate('/cashier?held=1')}>
             <PauseCircle size={16} /><span className="hidden xl:inline">Held</span>

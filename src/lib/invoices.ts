@@ -120,6 +120,22 @@ export function accountSummary(invoices: Invoice[], customerId: string, today: s
   return { open, balance, overdueAmount: round2(overdueAmount), dueNow: round2(dueNow), nextDueAt, nextAmount, state }
 }
 
+/** An account with nothing open. */
+export const NO_ACCOUNT: AccountSummary = { open: [], balance: 0, overdueAmount: 0, dueNow: 0, nextDueAt: undefined, nextAmount: 0, state: 'none' }
+
+/** Every customer with an open invoice, in one pass over the invoices (a customer without one is not in the map). */
+export function accountMap(invoices: Invoice[], today: string = isoDay()): Map<string, AccountSummary> {
+  const byCustomer = new Map<string, Invoice[]>()
+  for (const i of invoices) {
+    if (i.status !== 'open') continue
+    const list = byCustomer.get(i.customerId)
+    if (list) list.push(i); else byCustomer.set(i.customerId, [i])
+  }
+  const out = new Map<string, AccountSummary>()
+  byCustomer.forEach((list, id) => out.set(id, accountSummary(list, id, today)))
+  return out
+}
+
 export function invoiceState(inv: Invoice, today: string = isoDay()): 'paid' | 'void' | 'overdue' | 'due' | 'current' {
   if (inv.status === 'paid') return 'paid'
   if (inv.status === 'void') return 'void'

@@ -5,7 +5,26 @@ import type { Customer, Database, ID, Invoice, PlanFrequency, Product, Supplier 
 import { nowISO, round2, uid } from './utils'
 
 // ─── Reading files ───────────────────────────────────────────────────────────
-export interface Table { headers: string[]; rows: string[][] }
+export interface Table {
+  headers: string[]
+  rows: string[][]
+  /** When several files were joined: where each one's rows are. */
+  parts?: { name: string; rows: number }[]
+}
+
+/** Join files that have exactly the same columns (Lightspeed splits long lists into files of 1,000 rows). */
+export function joinTables(a: Table, aName: string, b: Table, bName: string): Table {
+  const parts = [...(a.parts ?? [{ name: aName, rows: a.rows.length }]), ...(b.parts ?? [{ name: bName, rows: b.rows.length }])]
+  return { headers: a.headers, rows: [...a.rows, ...b.rows], parts }
+}
+
+/** File and line of a row of a joined table (line 1 is the header). */
+export function rowOrigin(table: Table, row: number): { file?: string; line: number } {
+  if (!table.parts) return { line: row }
+  let n = row - 2
+  for (const part of table.parts) { if (n < part.rows) return { file: part.name, line: n + 2 }; n -= part.rows }
+  return { line: row }
+}
 
 /** CSV / TSV / semicolon files, with quoted fields that may contain line breaks. */
 export function parseTable(text: string): Table {
@@ -152,14 +171,15 @@ export const FIELDS: Record<ImportKind, FieldDef[]> = {
     { key: 'firstName', label: 'First name', aliases: ['firstname', 'first', 'givenname'] },
     { key: 'lastName', label: 'Last name', aliases: ['lastname', 'last', 'surname', 'familyname'] },
     { key: 'company', label: 'Company', hint: 'Used as the name when there is no person name', aliases: ['company', 'companyname', 'business'] },
-    { key: 'phone', label: 'Phone', aliases: ['mobile', 'mobilephone', 'cell', 'cellphone', 'phone', 'phonenumber', 'phone1', 'home', 'homephone', 'telephone'] },
+    { key: 'phone', label: 'Phone', aliases: ['mobile', 'mobilenumber', 'mobilephone', 'cell', 'cellphone', 'phone', 'phonenumber', 'phone1', 'home', 'homephone', 'telephone'] },
     { key: 'phone2', label: 'Other phone', hint: 'Used when the first is empty', aliases: ['home', 'homephone', 'work', 'workphone', 'phone', 'phone2', 'phonenumber'] },
     { key: 'email', label: 'Email', aliases: ['email', 'emailaddress', 'email1', 'primaryemail'] },
-    { key: 'address1', label: 'Address', aliases: ['address1', 'address', 'street', 'streetaddress', 'physicaladdress1', 'addressline1', 'postaladdress1'] },
-    { key: 'address2', label: 'Address line 2', aliases: ['address2', 'physicaladdress2', 'addressline2', 'postaladdress2'] },
-    { key: 'city', label: 'City', aliases: ['city', 'physicalcity', 'suburb', 'town', 'postalcity'] },
-    { key: 'state', label: 'State', aliases: ['state', 'physicalstate', 'province', 'region', 'postalstate'] },
-    { key: 'zip', label: 'ZIP', aliases: ['zip', 'zipcode', 'postcode', 'postalcode', 'physicalpostcode', 'postalpostcode'] },
+    { key: 'address1', label: 'Address', aliases: ['address1', 'address', 'street', 'streetaddress', 'shippingaddressstreetaddress', 'billingaddressstreetaddress', 'physicaladdress1', 'addressline1', 'postaladdress1'] },
+    { key: 'address2', label: 'Address line 2', aliases: ['address2', 'shippingaddressaptsuiteetc', 'billingaddressaptsuiteetc', 'physicaladdress2', 'addressline2', 'postaladdress2'] },
+    { key: 'suburb', label: 'Suburb / house', hint: 'For farm customers: the house or bunk', aliases: ['shippingaddresssuburb', 'billingaddresssuburb', 'suburb', 'physicalsuburb', 'postalsuburb'] },
+    { key: 'city', label: 'City', hint: 'Or the farm, when the store writes the farm here', aliases: ['city', 'shippingaddresscity', 'billingaddresscity', 'physicalcity', 'town', 'postalcity'] },
+    { key: 'state', label: 'State', aliases: ['state', 'shippingaddressprovincestate', 'billingaddressprovincestate', 'physicalstate', 'province', 'region', 'postalstate'] },
+    { key: 'zip', label: 'ZIP', aliases: ['zip', 'zipcode', 'postcode', 'postalcode', 'shippingaddresspostcodezipcode', 'billingaddresspostcodezipcode', 'physicalpostcode', 'postalpostcode'] },
     { key: 'farm', label: 'Farm', hint: 'A customer with a farm keeps the farm, not the address', aliases: ['farm', 'farmname'] },
     { key: 'owed', label: 'Amount owed', hint: 'What the customer still owes on their account', aliases: ['balance', 'accountbalance', 'amountowed', 'owing', 'owed', 'balanceowed', 'balancedue', 'creditaccountbalance', 'outstanding', 'outstandingbalance', 'amountdue'] },
     { key: 'storeCredit', label: 'Store credit', hint: 'Credit the store owes the customer', aliases: ['storecredit', 'storecreditbalance', 'creditbalance', 'giftcardbalance'] },
@@ -281,6 +301,8 @@ export interface ImportOptions {
   owedToInvoice: boolean
   /** Customers: in the file, a negative balance means the customer owes. */
   owedIsNegative: boolean
+  /** Customers: the city column holds the farm where the customer lives. */
+  cityIsFarm: boolean
   installment: number
   frequency: PlanFrequency
   firstDueAt: string
@@ -305,7 +327,7 @@ export interface ImportPlan {
 export function defaultOptions(): ImportOptions {
   const d = new Date(); d.setDate(d.getDate() + 14)
   const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-  return { updateExisting: true, setStock: true, includeInactive: false, owedToInvoice: true, owedIsNegative: false, installment: 50, frequency: 'biweekly', firstDueAt: iso }
+  return { updateExisting: true, setStock: true, includeInactive: false, owedToInvoice: true, owedIsNegative: false, cityIsFarm: false, installment: 50, frequency: 'biweekly', firstDueAt: iso }
 }
 
 /** True when most non-zero balances in the column are negative (X-Series shows debt as a negative balance). */
@@ -315,6 +337,28 @@ export function balancesLookNegative(table: Table, mapping: Mapping): boolean {
   let pos = 0, neg = 0
   for (const r of table.rows) { const n = parseMoney(r[i]); if (n && n > 0) pos++; else if (n && n < 0) neg++ }
   return neg > pos
+}
+
+/** Lightspeed keeps two addresses per customer; staff usually fill only one of them. */
+function twinHeader(headers: string[], header: string | undefined): number {
+  if (!header) return -1
+  const swap: [RegExp, string][] = [[/^shipping_/i, 'billing_'], [/^billing_/i, 'shipping_'], [/^physical_/i, 'postal_'], [/^postal_/i, 'physical_']]
+  for (const [re, to] of swap) if (re.test(header)) { const i = headers.findIndex((h) => h.toLowerCase() === header.replace(re, to).toLowerCase()); if (i >= 0) return i }
+  return -1
+}
+
+/** True when the city column is filled but almost never comes with a ZIP or a street: the store writes the farm there. */
+export function citiesLookLikeFarms(table: Table, mapping: Mapping): boolean {
+  const at = (key: string) => { const h = mapping[key]; const i = h ? table.headers.indexOf(h) : -1; return [i, twinHeader(table.headers, h)].filter((x) => x >= 0) }
+  const city = at('city'), postal = [...at('zip'), ...at('address1')]
+  if (!city.length || mapping.farm) return false
+  let withCity = 0, withPostal = 0
+  for (const r of table.rows) {
+    if (!city.some((i) => (r[i] ?? '').trim())) continue
+    withCity++
+    if (postal.some((i) => (r[i] ?? '').trim())) withPostal++
+  }
+  return withCity >= 5 && withPostal < withCity * 0.2
 }
 
 export function buildPlan(db: Database, kind: ImportKind, table: Table, mapping: Mapping, opt: ImportOptions): ImportPlan {
@@ -406,6 +450,12 @@ export function buildPlan(db: Database, kind: ImportKind, table: Table, mapping:
     const hasImported = new Set(db.invoices.filter((i) => i.source === 'import' && i.status !== 'void').map((i) => i.customerId))
     const seenPhone = new Map<string, CustomerDraft>(), seenExt = new Set<string>()
     let noName = 0, dupes = 0, noPhone = 0, alreadyInvoiced = 0, credits = 0
+    // the address may be in the "shipping" columns, the "billing" columns, or both
+    const twin: Record<string, number> = {}
+    for (const k of ['address1', 'address2', 'suburb', 'city', 'state', 'zip']) twin[k] = twinHeader(table.headers, mapping[k])
+    const addr = (r: string[], key: string) => cell(r, key) || (twin[key]! >= 0 ? clean(r[twin[key]!]) : '')
+    const customCols = table.headers.map((h, i) => (/^custom[ _]?field/i.test(h) && !Object.values(mapping).includes(h) ? i : -1)).filter((i) => i >= 0)
+    const nameCount = new Map<string, number>(), initials = new Set<string>()
     table.rows.forEach((r, n) => {
       const person = clean(`${cell(r, 'firstName')} ${cell(r, 'lastName')}`)
       const company = cell(r, 'company')
@@ -415,12 +465,27 @@ export function buildPlan(db: Database, kind: ImportKind, table: Table, mapping:
       d.externalId = cell(r, 'externalId') || undefined
       d.phone = cell(r, 'phone') || cell(r, 'phone2') || undefined
       const email = cell(r, 'email').toLowerCase(); if (/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) d.email = email
-      const cityLine = clean(`${cell(r, 'city')}${cell(r, 'city') && (cell(r, 'state') || cell(r, 'zip')) ? ',' : ''} ${cell(r, 'state')} ${cell(r, 'zip')}`)
-      const address = [cell(r, 'address1'), cell(r, 'address2'), cityLine].filter(Boolean).join(', ')
+      const city = addr(r, 'city'), state = addr(r, 'state'), zip = addr(r, 'zip'), suburb = addr(r, 'suburb')
+      const street = [addr(r, 'address1'), addr(r, 'address2')]
       d.farm = cell(r, 'farm') || undefined
-      if (!d.farm && address) d.address = address
-      const notes = [cell(r, 'notes'), company && company !== name ? `Company: ${company}` : ''].filter(Boolean).join('\n'); if (notes) d.notes = notes
-      const tags = cell(r, 'tags'); if (tags) d.tags = tags.split(/[|;,]/).map((t) => t.trim().toLowerCase()).filter(Boolean)
+      if (!d.farm && opt.cityIsFarm) {
+        // Farm first, then the house or bunk. A street that comes with a ZIP is a postal address, not a house on the farm.
+        const parts: string[] = []
+        for (const part of [city, suburb, ...(zip ? [] : [street[1]!, street[0]!])]) if (part && !parts.some((x) => x.toLowerCase() === part.toLowerCase())) parts.push(part)
+        // nothing in those columns: staff sometimes typed the farm in the state column
+        if (!parts.length && !zip && state && !/^(ontario|on)$/i.test(state)) parts.push(state)
+        if (parts.length) d.farm = parts.join(', ')
+      }
+      if (!d.farm) {
+        const cityLine = clean(`${city}${city && (state || zip) ? ',' : ''} ${state} ${zip}`)
+        const address = [...street, suburb, cityLine].filter(Boolean).join(', ')
+        if (address) d.address = address
+      }
+      const extra = customCols.map((i) => clean(r[i])).filter(Boolean).join(' · ')
+      const firstNote = [cell(r, 'notes'), extra].filter(Boolean).join(' · ')
+      const notes = [firstNote, company && company !== name ? `Company: ${company}` : ''].filter(Boolean).join('\n'); if (notes) d.notes = notes
+      // "All Customers" is the group Lightspeed puts everybody in: it says nothing
+      const tags = cell(r, 'tags'); if (tags) { const list = tags.split(/[|;,]/).map((t) => t.trim().toLowerCase()).filter((t) => t && t !== 'all customers'); if (list.length) d.tags = list }
       const credit = parseMoney(raw(r, 'storeCredit')); if (credit && credit > 0) d.storeCredit = credit
       let owed = parseMoney(raw(r, 'owed'))
       if (owed !== undefined) {
@@ -434,7 +499,11 @@ export function buildPlan(db: Database, kind: ImportKind, table: Table, mapping:
       if (d.externalId ? seenExt.has(d.externalId) : ph.length >= 7 && seenPhone.get(ph)?.name.toLowerCase() === name.toLowerCase()) { d.action = 'skip'; d.reason = 'Same customer as an earlier line'; dupes++; plan.customers.push(d); return }
       if (d.externalId) seenExt.add(d.externalId)
       if (ph.length >= 7) seenPhone.set(ph, d)
-      const match = (d.externalId && byExt.get(d.externalId)) || (ph.length >= 7 && byPhone.get(ph)) || (d.email && byEmail.get(d.email)) || undefined
+      // Two Lightspeed customers can share a phone (family, a farm's phone): only the Lightspeed ID decides when both sides have one
+      const other = (c: Customer | undefined | false | '') => (c && !(d.externalId && c.externalId && c.externalId !== d.externalId) ? c : undefined)
+      const match = (d.externalId && byExt.get(d.externalId)) || other(ph.length >= 7 && byPhone.get(ph)) || other(d.email && byEmail.get(d.email)) || undefined
+      const key = name.toLowerCase(); nameCount.set(key, (nameCount.get(key) ?? 0) + 1)
+      const initial = name.trim().charAt(0).toUpperCase(); if (initial) initials.add(initial)
       if (match) {
         d.matchId = match.id; d.action = opt.updateExisting ? 'update' : 'skip'; if (!opt.updateExisting) d.reason = 'Already a customer'
         if (d.owed && hasImported.has(match.id)) { d.owed = undefined; alreadyInvoiced++ }
@@ -448,7 +517,15 @@ export function buildPlan(db: Database, kind: ImportKind, table: Table, mapping:
       if (d.storeCredit) plan.totals.storeCredit = round2(plan.totals.storeCredit + d.storeCredit)
     }
     warn(noName, 'line has no name and is skipped', 'lines have no name and are skipped')
-    warn(dupes, 'line repeats a customer that is already in this file (kept once)', 'lines repeat a customer that is already in this file (kept once)')
+    const where = table.parts ? 'these files' : 'this file'
+    warn(dupes, `line repeats a customer that is already in ${where} (kept once)`, `lines repeat a customer that is already in ${where} (kept once). The same export file was probably added twice`)
+    // A long alphabetical list with nobody under a common letter: one of the export files is missing
+    if (plan.customers.length - dupes - noName >= 1000) {
+      const missing = 'ABCDEFGHIJLMNOPRSTV'.split('').filter((l) => !initials.has(l))
+      if (missing.length) plan.warnings.push(`No customer name starts with ${missing.join(', ')}. If Lightspeed has customers under ${missing.length === 1 ? 'that letter' : 'those letters'}, one of its export files is missing: add it before or after this import.`)
+    }
+    let sharedNames = 0; nameCount.forEach((c) => { if (c > 1) sharedNames += c })
+    warn(sharedNames, 'customer shares a name with another one', 'customers share their name with another customer. Lightspeed has them as separate customers, so they stay separate: check the farm before taking a payment')
     warn(noPhone, 'new customer has no phone number', 'new customers have no phone number')
     warn(credits, 'customer has a balance in their favor: it becomes store credit', 'customers have a balance in their favor: it becomes store credit')
     warn(alreadyInvoiced, 'customer already has their Lightspeed balance in the system: it is not added twice', 'customers already have their Lightspeed balance in the system: it is not added twice')

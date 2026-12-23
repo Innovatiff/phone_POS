@@ -57,6 +57,17 @@ The rules allow read and write only to a device signed in as the store account. 
 
 The Firebase web keys are not secrets (they identify the project; the security rules protect the data), so it is fine that they end up in the built JavaScript.
 
+**How to tell the site is connected.** Every admin and register screen shows a small label at the top:
+
+| Label | Meaning |
+|---|---|
+| **Saved to cloud** (green) | Connected. Everything is saved in the Firebase database and shared by all registers. |
+| **Saving…** (blue) | Uploading the last changes. Wait for green before closing the page after a big import. |
+| **Offline** (amber) | No internet. Work continues and uploads when the connection is back. |
+| **Demo: this browser only** (amber) | The site was built without the `VITE_FIREBASE_*` variables. Nothing reaches the database. Do not enter real data here: add the variables and redeploy (step 3). |
+
+The live site also asks to *Connect this device* with the store account the first time it opens on a computer; the demo site never does.
+
 ## 4. Set up the store (5 min)
 
 1. Open the live site on your laptop. You see **Connect this device**: sign in with the store account from step 1.5.
@@ -74,10 +85,12 @@ The Firebase web keys are not secrets (they identify the project; the security r
    - Items and stock. R-Series: Inventory → Item Search → search with no filter → *Export*. X-Series: Catalog → Products → *Export list*.
    - Customers. R-Series: Customers → Customers → *Export*. X-Series: Customers → *Export list*.
    - Vendors (optional). R-Series: Inventory → Vendors → *Export*.
-2. **Admin → Import from Lightspeed.** Drop the files on the page (CSV or Excel). For each file the page shows what it thinks the file is, which column feeds which field, and what will happen: how many records are new, updated or skipped, the total stock units and value, and the total owed by customers. **Compare those totals with Lightspeed**, fix a column with the drop-downs if one was matched wrongly, then press *Import*. Nothing is saved before that.
+2. **Admin → Import from Lightspeed.** Check that the top of the page says **Connected to the store database** (a red box means this is the demo site: stop). Drop the files on the page (CSV or Excel). Lightspeed X-Series exports long lists as several files of 1,000 rows: drop them all at once, they are reviewed together as one list and a file added twice is counted once. For each file the page shows what it thinks the file is, which column feeds which field, and what will happen: how many records are new, updated or skipped, the total stock units and value, and the total owed by customers. **Compare those totals with Lightspeed**, fix a column with the drop-downs if one was matched wrongly, then press *Import*. Nothing is saved before that.
    - Stock counts below zero start at 0. Archived items are left out unless you turn them on.
    - If the customer file has a balance column, each customer who owes money gets an open invoice "Balance carried over from Lightspeed" with the payment amount, frequency and first due date you choose on the page. Store credit is carried over too.
-   - A customer has an address or a farm. If the farm name is in a Lightspeed column (for example *Company*), choose that column for **Farm**.
+   - A customer has an address or a farm. When the store wrote the farm in Lightspeed's *City* field (the usual case for The Phone Man), the page turns on **The city column holds the farm** by itself: the customer gets the farm name followed by the house or bunk ("GREEN ACRES, HOUSE 3"). If the farm is in another column (for example *Company*), choose that column for **Farm**.
+   - In X-Series files a negative *balance* means the customer owes; the page detects it. Custom fields are added to the customer's notes.
+   - Read the warnings: "No customer name starts with F" means one of the export files was not added.
    - Importing the same file again updates the records; it does not duplicate them.
 3. **Opening day checklist** (same page, on the right): it must show no open items. Turn on **Sell items that show 0 in stock** for the first weeks: counts from another system are rarely exact, and a wrong count would otherwise block a sale.
 4. **Staff**: Admin → Staff → add each employee with their own **4-digit PIN** and the permissions they should have. The PIN is what they use to open their shift on any register. Add a manager (email + password) if someone other than the owner should use the admin console.

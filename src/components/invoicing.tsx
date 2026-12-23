@@ -83,7 +83,8 @@ function CustomerPicker({ value, onChange, onlyWithBalance }: { value: string; o
   const matches = useMemo(() => {
     const n = q.trim().toLowerCase()
     const digits = n.replace(/\D/g, '')
-    let list = onlyWithBalance ? customers.filter((c) => invoices.some((i) => i.customerId === c.id && i.status === 'open')) : customers
+    let list = customers
+    if (onlyWithBalance) { const owing = new Set(invoices.filter((i) => i.status === 'open').map((i) => i.customerId)); list = customers.filter((c) => owing.has(c.id)) }
     if (n) list = list.filter((c) => c.name.toLowerCase().includes(n) || (digits.length > 2 && c.phone.replace(/\D/g, '').includes(digits)) || (c.farm ?? '').toLowerCase().includes(n) || (c.address ?? '').toLowerCase().includes(n))
     return list.slice(0, 6)
   }, [customers, invoices, q, onlyWithBalance])

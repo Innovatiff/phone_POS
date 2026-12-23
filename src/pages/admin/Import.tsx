@@ -6,11 +6,12 @@ import { UploadCloud, FileSpreadsheet, Trash2, CheckCircle2, AlertTriangle, Circ
 import { useDB, useLocalCopy } from '@/store/db'
 import { useCloud } from '@/store/cloud'
 import { isCloud } from '@/lib/firebase'
+import { useSaveState } from '@/components/SaveStatus'
 import { useAdminUser } from '@/store/session'
 import { Badge, Card, Input, PageHeader, Segmented, Select, Textarea, Toggle, confirm, toast } from '@/components/ui'
 import { cx, downloadFile, money, toCSV, uid } from '@/lib/utils'
 import {
-  FIELDS, KIND_LABELS, autoMap, balancesLookNegative, buildPlan, defaultOptions, detectKind, inventoryColumns, parseTable, readFile, variantColumns,
+  FIELDS, KIND_LABELS, autoMap, balancesLookNegative, buildPlan, citiesLookLikeFarms, defaultOptions, detectKind, inventoryColumns, joinTables, parseTable, readFile, rowOrigin, variantColumns,
   type ImportKind, type ImportOptions, type ImportPlan, type ImportResult, type Mapping, type Table,
 } from '@/lib/lightspeed'
 
@@ -24,8 +25,19 @@ function makeJob(name: string, table: Table): Job {
   const kind = detectKind(table.headers)
   const mapping = autoMap(table.headers, kind)
   const options = defaultOptions()
-  if (kind === 'customers') options.owedIsNegative = balancesLookNegative(table, mapping)
+  if (kind === 'customers') { options.owedIsNegative = balancesLookNegative(table, mapping); options.cityIsFarm = citiesLookLikeFarms(table, mapping) }
   return { id: uid('job'), name, table, kind, mapping, options }
+}
+
+/** Lightspeed exports long lists as several files of 1,000 rows: files with the same columns are reviewed as one. */
+function addTable(jobs: Job[], name: string, table: Table): Job[] {
+  const sig = table.headers.join('\u0001')
+  const same = jobs.find((j) => !j.result && j.table.headers.join('\u0001') === sig)
+  if (!same) return [...jobs, makeJob(name, table)]
+  const joined = joinTables(same.table, same.name, table, name)
+  const options = { ...same.options }
+  if (same.kind === 'customers') { options.owedIsNegative = balancesLookNegative(joined, same.mapping); options.cityIsFarm = citiesLookLikeFarms(joined, same.mapping) }
+  return jobs.map((j) => (j === same ? { ...j, name: `${joined.parts!.length} files`, table: joined, options } : j))
 }
 
 export default function ImportPage() {
@@ -38,18 +50,18 @@ export default function ImportPage() {
 
   const addFiles = async (files: File[]) => {
     setBusy(true)
-    const added: Job[] = []
+    const added: { name: string; table: Table }[] = []
     for (const f of files) {
       try {
         const table = await readFile(f)
         if (!table.headers.length || !table.rows.length) { toast.error(`${f.name} has no rows to import`); continue }
-        added.push(makeJob(f.name, table))
+        added.push({ name: f.name, table })
       } catch (e) {
         toast.error(`${f.name}: ${e instanceof Error ? e.message : 'could not be read'}`)
       }
     }
     setBusy(false)
-    if (added.length) setJobs((j) => [...j, ...added])
+    if (added.length) setJobs((j) => added.reduce((list, a) => addTable(list, a.name, a.table), j))
   }
   const addPasted = () => {
     const table = parseTable(pasted)
@@ -62,6 +74,7 @@ export default function ImportPage() {
   return (
     <div>
       <PageHeader title="Import from Lightspeed" subtitle="Bring products, stock, customers, balances owed and vendors into this system. Nothing is saved until you press Import." />
+      <WhereItSaves />
 
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-5 items-start">
         <div className="xl:col-span-2 space-y-5 min-w-0">
@@ -100,6 +113,33 @@ export default function ImportPage() {
   )
 }
 
+// ─── Where the import is saved ───────────────────────────────────────────────
+function WhereItSaves() {
+  const { state, detail } = useSaveState()
+  if (state === 'saved' || state === 'saving') return (
+    <div className="mb-5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800 flex items-start gap-2.5">
+      <CheckCircle2 size={17} className="mt-0.5 shrink-0" />
+      <div><b>Connected to the store database.</b> What you import here is saved in the cloud and appears on every register.</div>
+    </div>
+  )
+  return (
+    <div role="alert" className="mb-5 rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-800 flex items-start gap-2.5">
+      <AlertTriangle size={17} className="mt-0.5 shrink-0" />
+      {state === 'demo'
+        ? <div><b>This site is not connected to the store database.</b> It is the demo: anything imported here stays in this browser only, is not shared with the registers, and is lost if the browser data is cleared. Import the real files on the live store site (the one built with the Firebase settings).</div>
+        : <div><b>{state === 'offline' ? 'This computer is offline.' : 'The store database is not saving.'}</b> {detail} Wait until this is solved before importing.</div>}
+    </div>
+  )
+}
+
+/** After an import: has it reached the database yet? */
+function SavedWhere() {
+  const { state, detail } = useSaveState()
+  if (state === 'saved') return <div className="mt-2 text-sm font-medium text-emerald-700 flex items-center gap-1.5"><CheckCircle2 size={15} /> Saved in the store database.</div>
+  if (state === 'saving') return <div className="mt-2 text-sm font-medium text-brand-700 flex items-center gap-1.5"><UploadCloud size={15} className="animate-pulse" /> Uploading to the store database. Keep this page open until this line says it is saved.</div>
+  return <div className="mt-2 text-sm font-medium text-red-700 flex items-start gap-1.5"><AlertTriangle size={15} className="mt-0.5 shrink-0" /> <span>{state === 'demo' ? 'Saved in this browser only (demo site, no database).' : detail}</span></div>
+}
+
 // ─── One file ────────────────────────────────────────────────────────────────
 function JobCard({ job, onChange, onRemove }: { job: Job; onChange: (p: Partial<Job>) => void; onRemove: () => void }) {
   const admin = useAdminUser()!
@@ -129,7 +169,7 @@ function JobCard({ job, onChange, onRemove }: { job: Job; onChange: (p: Partial<
   const setKind = (k: ImportKind) => {
     const m = autoMap(table.headers, k)
     const o = defaultOptions()
-    if (k === 'customers') o.owedIsNegative = balancesLookNegative(table, m)
+    if (k === 'customers') { o.owedIsNegative = balancesLookNegative(table, m); o.cityIsFarm = citiesLookLikeFarms(table, m) }
     onChange({ kind: k, mapping: m, options: o })
   }
   const setOpt = (p: Partial<ImportOptions>) => onChange({ options: { ...options, ...p } })
@@ -137,7 +177,8 @@ function JobCard({ job, onChange, onRemove }: { job: Job; onChange: (p: Partial<
   const run = async () => {
     const lines: React.ReactNode[] = [<li key="a"><b>{plan.counts.create.toLocaleString()}</b> new, <b>{plan.counts.update.toLocaleString()}</b> updated, {plan.counts.skip.toLocaleString()} skipped</li>]
     if (kind === 'products' && options.setStock) lines.push(<li key="b">Stock: <b>{plan.totals.stockUnits.toLocaleString()}</b> units worth {money(plan.totals.stockValue)} at cost</li>)
-    if (kind === 'customers' && options.owedToInvoice && plan.totals.owedCustomers) lines.push(<li key="c"><b>{plan.totals.owedCustomers}</b> opening balances for {money(plan.totals.owed)}, paid {money(options.installment)} {options.frequency === 'biweekly' ? 'every two weeks' : options.frequency}</li>)
+    if (kind === 'customers' && options.owedToInvoice && plan.totals.owedCustomers) lines.push(<li key="c"><b>{plan.totals.owedCustomers.toLocaleString()}</b> opening balances for {money(plan.totals.owed)}, paid {money(options.installment)} {options.frequency === 'biweekly' ? 'every two weeks' : options.frequency}</li>)
+    if (!isCloud) lines.push(<li key="d" className="text-red-700 font-semibold">This site is not connected to the store database: the import stays in this browser only.</li>)
     if (!(await confirm(`Import ${plural(todo)}?`, <ul className="list-disc pl-5 space-y-1">{lines}</ul>, { confirmLabel: 'Import' }))) return
     setWorking(true)
     // let the button show "Importing…" before a large file blocks the page for a moment
@@ -153,7 +194,7 @@ function JobCard({ job, onChange, onRemove }: { job: Job; onChange: (p: Partial<
   }
   const downloadSkipped = () => {
     const list: { row: number; action: string; reason?: string; name: string }[] = kind === 'products' ? plan.products : kind === 'customers' ? plan.customers : plan.suppliers
-    downloadFile(`skipped-${job.name.replace(/\.[^.]+$/, '')}.csv`, toCSV(list.filter((d) => d.action === 'skip').map((d) => ({ line: d.row, name: d.name, reason: d.reason ?? '' }))), 'text/csv')
+    downloadFile(`skipped-${job.name.replace(/\.[^.]+$/, '')}.csv`, toCSV(list.filter((d) => d.action === 'skip').map((d) => { const o = rowOrigin(table, d.row); return { ...(table.parts ? { file: o.file ?? '' } : {}), line: o.line, name: d.name, reason: d.reason ?? '' } })), 'text/csv')
   }
 
   if (job.result) {
@@ -168,6 +209,7 @@ function JobCard({ job, onChange, onRemove }: { job: Job; onChange: (p: Partial<
               {r.created.toLocaleString()} new · {r.updated.toLocaleString()} updated · {r.skipped.toLocaleString()} skipped
               {r.categories ? ` · ${r.categories} new categories` : ''}{r.brands ? ` · ${r.brands} new brands` : ''}{r.suppliers ? ` · ${r.suppliers} new vendors` : ''}{r.invoices ? ` · ${r.invoices} opening balances` : ''}
             </div>
+            <SavedWhere />
             <div className="mt-3 flex gap-2 flex-wrap">
               <Link className="btn-secondary" to={kind === 'products' ? '/admin/catalog' : kind === 'customers' ? '/admin/customers' : '/admin/suppliers'}>View {noun}s <ArrowRight size={14} /></Link>
               {kind === 'customers' && r.invoices > 0 && <Link className="btn-secondary" to="/admin/invoices">View balances <ArrowRight size={14} /></Link>}
@@ -185,7 +227,8 @@ function JobCard({ job, onChange, onRemove }: { job: Job; onChange: (p: Partial<
         <div className="w-10 h-10 rounded-xl bg-slate-100 text-slate-600 flex items-center justify-center shrink-0"><FileSpreadsheet size={20} /></div>
         <div className="flex-1 min-w-[180px]">
           <div className="font-semibold text-slate-900 truncate">{job.name}</div>
-          <div className="text-xs text-slate-500">{table.rows.length.toLocaleString()} rows · {table.headers.length} columns</div>
+          <div className="text-xs text-slate-500">{table.rows.length.toLocaleString()} rows · {table.headers.length} columns{table.parts ? ' · same columns, reviewed together' : ''}</div>
+          {table.parts && <div className="text-[11px] text-slate-400 mt-0.5 break-words">{table.parts.map((x) => `${x.name} (${x.rows.toLocaleString()})`).join(' · ')}</div>}
         </div>
         <Segmented value={kind} onChange={setKind} options={(Object.keys(KIND_LABELS) as ImportKind[]).map((k) => ({ value: k, label: <span className="inline-flex items-center gap-1.5">{KIND_ICON[k]}{KIND_LABELS[k]}</span> }))} />
         <button className="btn-ghost !px-2" onClick={onRemove} aria-label={`Remove ${job.name}`}><Trash2 size={15} /></button>
@@ -226,6 +269,9 @@ function JobCard({ job, onChange, onRemove }: { job: Job; onChange: (p: Partial<
           <Toggle checked={options.setStock} onChange={(v) => setOpt({ setStock: v })} label={<span className="text-sm">Set the stock counts from this file</span>} />
           <Toggle checked={options.includeInactive} onChange={(v) => setOpt({ includeInactive: v })} label={<span className="text-sm">Include archived items <span className="text-slate-400">(they stay hidden from the sell screen)</span></span>} />
         </>}
+        {kind === 'customers' && mapping.city && !mapping.farm && (
+          <Toggle checked={options.cityIsFarm} onChange={(v) => setOpt({ cityIsFarm: v })} label={<span className="text-sm">The city column holds the farm <span className="text-slate-400">(the house or bunk is added after the farm name)</span></span>} />
+        )}
         {kind === 'customers' && mapping.owed && <>
           <Toggle checked={options.owedToInvoice} onChange={(v) => setOpt({ owedToInvoice: v })} label={<span className="text-sm">Bring what each customer owes as an open invoice</span>} />
           {options.owedToInvoice && (
@@ -247,7 +293,7 @@ function JobCard({ job, onChange, onRemove }: { job: Job; onChange: (p: Partial<
       </div>
       <div className="mt-3 text-sm text-slate-600 space-y-1">
         {kind === 'products' && options.setStock && <div>Stock after import: <b className="text-slate-900">{plan.totals.stockUnits.toLocaleString()} units</b>, worth <b className="text-slate-900">{money(plan.totals.stockValue)}</b> at cost{plan.totals.serials ? <> · {plan.totals.serials.toLocaleString()} serial / IMEI numbers</> : null}. Compare with Lightspeed before importing.</div>}
-        {kind === 'customers' && mapping.owed && options.owedToInvoice && <div>Owed by customers: <b className="text-slate-900">{money(plan.totals.owed)}</b> across <b className="text-slate-900">{plan.totals.owedCustomers}</b> customers. Compare with Lightspeed before importing.</div>}
+        {kind === 'customers' && mapping.owed && options.owedToInvoice && <div>Owed by customers: <b className="text-slate-900">{money(plan.totals.owed)}</b> across <b className="text-slate-900">{plan.totals.owedCustomers.toLocaleString()}</b> customers. Compare with Lightspeed before importing.</div>}
         {kind === 'customers' && plan.totals.storeCredit > 0 && <div>Store credit carried over: <b className="text-slate-900">{money(plan.totals.storeCredit)}</b></div>}
         {plan.newCategories.length > 0 && <div>New categories ({plan.newCategories.length}): <span className="text-slate-500">{plan.newCategories.slice(0, 12).join(', ')}{plan.newCategories.length > 12 ? '…' : ''}</span></div>}
         {plan.newBrands.length > 0 && <div>New brands ({plan.newBrands.length}): <span className="text-slate-500">{plan.newBrands.slice(0, 12).join(', ')}{plan.newBrands.length > 12 ? '…' : ''}</span></div>}

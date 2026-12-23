@@ -7,12 +7,15 @@ import { useDB } from '@/store/db'
 import { useAdminUser } from '@/store/session'
 import { Avatar, Card, DataTable, EmptyState, PageHeader, SearchInput, Segmented, StatCard, Tabs, type Column } from '@/components/ui'
 import { PAYMENT_LABELS } from '@/lib/pos'
-import { accountSummary, invoiceDue, invoiceState, isoDay } from '@/lib/invoices'
+import { accountMap, invoiceDue, invoiceState, isoDay } from '@/lib/invoices'
 import { cx, downloadFile, fmtDate, fmtDateTime, money, toCSV } from '@/lib/utils'
 import { InvoiceDrawer, InvoiceFormModal, InvoiceStateBadge, PaymentModal, dayLabel, printInvoice, printPayment, useAccountTotals, type Actor } from '@/components/invoicing'
 
 type Tab = 'invoices' | 'payments' | 'due'
 type Filter = 'open' | 'overdue' | 'paid' | 'void' | 'all'
+
+/** Rows drawn at once in the due list. */
+const DUE_LIMIT = 100
 
 export default function Invoices() {
   const admin = useAdminUser()!
@@ -26,7 +29,8 @@ export default function Invoices() {
   const [payFor, setPayFor] = useState<{ customerId?: string; invoiceId?: string } | undefined>()
   const [docId, setDocId] = useState<string | undefined>()
   const today = isoDay()
-  const nameOf = (id: string) => db.customers.find((c) => c.id === id)?.name ?? '—'
+  const customerById = useMemo(() => new Map(db.customers.map((c) => [c.id, c] as const)), [db.customers])
+  const nameOf = (id: string) => customerById.get(id)?.name ?? '—'
 
   const rows = useMemo(() => {
     const n = q.trim().toLowerCase()
@@ -45,12 +49,15 @@ export default function Invoices() {
   type PayRow = { id: string; p: InvoicePayment; i: Invoice; c?: Customer }
   const payments = useMemo<PayRow[]>(() => {
     const n = q.trim().toLowerCase()
-    return db.invoices.flatMap((i) => i.payments.map((p) => ({ id: p.id, p, i, c: db.customers.find((x) => x.id === i.customerId) })))
+    return db.invoices.flatMap((i) => i.payments.map((p) => ({ id: p.id, p, i, c: customerById.get(i.customerId) })))
       .filter((r) => !n || r.p.number.toLowerCase().includes(n) || r.i.number.toLowerCase().includes(n) || (r.c?.name ?? '').toLowerCase().includes(n))
       .sort((a, b) => b.p.createdAt.localeCompare(a.p.createdAt))
   }, [db.invoices, db.customers, q])
   const collected30 = useMemo(() => { const since = new Date(Date.now() - 30 * 86400000).toISOString(); return payments.filter((r) => r.p.createdAt >= since).reduce((a, r) => a + r.p.amount, 0) }, [payments])
-  const due = useMemo(() => db.customers.map((c) => ({ c, a: accountSummary(db.invoices, c.id, today) })).filter((r) => r.a.dueNow > 0.005).sort((x, y) => y.a.overdueAmount - x.a.overdueAmount || y.a.dueNow - x.a.dueNow), [db.customers, db.invoices, today])
+  const due = useMemo(() => {
+    const accounts = accountMap(db.invoices, today)
+    return db.customers.flatMap((c) => { const a = accounts.get(c.id); return a && a.dueNow > 0.005 ? [{ c, a }] : [] }).sort((x, y) => y.a.overdueAmount - x.a.overdueAmount || y.a.dueNow - x.a.dueNow)
+  }, [db.customers, db.invoices, today])
 
   const exportCSV = () => {
     if (tab === 'payments') {
@@ -123,7 +130,7 @@ export default function Invoices() {
         <Card padded={false}>
           {!due.length ? <div className="p-6"><EmptyState icon={<CalendarClock size={22} />} title="Nothing is due today" description="Customers appear here on the day a payment is due and stay until it is paid." /></div> : (
             <ul className="divide-y divide-slate-100">
-              {due.map(({ c, a }) => (
+              {due.slice(0, DUE_LIMIT).map(({ c, a }) => (
                 <li key={c.id} className="px-5 py-3 flex items-center gap-3 flex-wrap">
                   <Avatar name={c.name} color="#7c3aed" size={36} />
                   <Link to={`/admin/customers/${c.id}`} className="min-w-0 flex-1">
@@ -137,6 +144,7 @@ export default function Invoices() {
                   <button className="btn-success" onClick={() => setPayFor({ customerId: c.id })}><HandCoins size={15} /> Receive payment</button>
                 </li>
               ))}
+            {due.length > DUE_LIMIT && <li className="px-5 py-3 text-xs text-slate-500 text-center bg-slate-50">Showing the {DUE_LIMIT} most overdue of {due.length.toLocaleString()} customers with a payment due. Export CSV for the full list.</li>}
             </ul>
           )}
         </Card>
