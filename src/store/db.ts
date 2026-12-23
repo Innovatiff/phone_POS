@@ -11,6 +11,7 @@ import { isCloud, STORE_ID, firebaseConfig } from '@/lib/firebase'
 import { keyOf, pushDatabase, startCloud, SORTERS_FOR_APPLY, type Item, type RemoteChange } from './cloud'
 import { calcCart, toTransactionLines } from '@/lib/pos'
 import { invoiceTotals } from '@/lib/invoices'
+import { applyPlan, type ImportOptions, type ImportPlan, type ImportResult } from '@/lib/lightspeed'
 import { configureCurrency, nowISO, pad, round2, uid } from '@/lib/utils'
 
 // In cloud mode the browser copy is only a fast-start cache of the Firestore data, kept under its own key
@@ -42,19 +43,36 @@ function load(): Database {
 let channel: BroadcastChannel | null = null
 try { channel = isCloud ? null : new BroadcastChannel(CHANNEL) } catch { channel = null }
 
+/** Whether the browser copy could be written. `full` is true once the browser refuses it (quota). */
+export const useLocalCopy = create<{ full: boolean }>(() => ({ full: false }))
+
+/**
+ * Keep a copy in the browser. In demo mode it is the only copy. In cloud mode it is just a fast-start
+ * cache, so when the browser has no room for it we drop it (the next start loads from the cloud)
+ * and stop trying: a full cache must never get in the way of saving to the cloud.
+ */
+function writeLocalCopy(db: Database) {
+  if (isCloud && useLocalCopy.getState().full) return
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(db))
+    if (useLocalCopy.getState().full) useLocalCopy.setState({ full: false })
+  } catch (e) {
+    console.warn('The browser copy could not be saved (storage full)', e)
+    useLocalCopy.setState({ full: true })
+    if (isCloud) { try { localStorage.removeItem(STORAGE_KEY) } catch { /* ignore */ } }
+  }
+}
+
 let saveTimer: number | null = null
 function persist(db: Database) {
   if (saveTimer) window.clearTimeout(saveTimer)
   saveTimer = window.setTimeout(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(db))
-      // Send the snapshot itself: localStorage writes propagate to other tabs asynchronously in
-      // Chromium, so a receiver that re-reads storage on message could still see the previous value.
-      channel?.postMessage({ type: 'db', from: TAB_ID, db })
-      if (isCloud) pushDatabase(db)
-    } catch (e) {
-      console.error('persist failed', e)
-    }
+    // The cloud database is the store's real record: send to it first, independently of the browser copy.
+    if (isCloud) { try { pushDatabase(db) } catch (e) { console.error('Saving to the cloud failed', e) } }
+    writeLocalCopy(db)
+    // Send the snapshot itself: localStorage writes propagate to other tabs asynchronously in
+    // Chromium, so a receiver that re-reads storage on message could still see the previous value.
+    try { channel?.postMessage({ type: 'db', from: TAB_ID, db }) } catch (e) { console.warn('Could not sync other tabs', e) }
   }, 40)
 }
 
@@ -196,6 +214,8 @@ interface DBState {
   /** Erase everything (locally and in the cloud) and return to the setup wizard. */
   startFresh: () => void
   resetDemo: () => void
+  /** Apply a reviewed import (Lightspeed export or spreadsheet) in one step. */
+  importPlan: (plan: ImportPlan, options: ImportOptions, userId: ID, fileName?: string) => ImportResult
   importDatabase: (db: Database) => boolean
   exportDatabase: () => string
 }
@@ -521,7 +541,7 @@ export const useDB = create<DBState>((set, get) => {
         if (!p.active) { res = { ok: false, message: 'Product is inactive' }; return }
         const cart = ensureActiveCart(db, registerId, userId)
         const inCart = cart.lines.filter((l) => l.productId === productId && !l.isRefund).reduce((a, l) => a + l.qty, 0)
-        if (p.categoryId !== 'cat_service' && p.stock - inCart < qty) { res = { ok: false, message: `Only ${Math.max(0, p.stock - inCart)} in stock for ${p.name}` }; return }
+        if (p.categoryId !== 'cat_service' && !db.settings.allowOversell && p.stock - inCart < qty) { res = { ok: false, message: `Only ${Math.max(0, p.stock - inCart)} in stock for ${p.name}` }; return }
         if (p.trackSerial) {
           const used = cart.lines.filter((l) => l.productId === productId).map((l) => l.serial)
           const pickSerial = serial ?? p.serials.find((s) => !used.includes(s))
@@ -635,7 +655,7 @@ export const useDB = create<DBState>((set, get) => {
         for (const l of cart.lines) {
           const p = db.products.find((x) => x.id === l.productId)
           if (!p) { res = { ok: false, message: `Product missing: ${l.name}` }; return }
-          if (p.categoryId !== 'cat_service' && !l.isRefund && p.stock < l.qty) { res = { ok: false, message: `Insufficient stock for ${p.name}` }; return }
+          if (p.categoryId !== 'cat_service' && !db.settings.allowOversell && !l.isRefund && p.stock < l.qty) { res = { ok: false, message: `Insufficient stock for ${p.name}` }; return }
         }
         // store credit check
         const credit = input.payments.filter((p) => p.method === 'store_credit').reduce((a, p) => a + p.amount, 0)
@@ -807,7 +827,7 @@ export const useDB = create<DBState>((set, get) => {
           if (!it.productId) continue
           const p = db.products.find((x) => x.id === it.productId)
           if (!p) { res = { ok: false, message: `Product missing: ${it.description}` }; return }
-          if (p.categoryId !== 'cat_service' && p.stock < it.qty) { res = { ok: false, message: `Only ${p.stock} in stock for ${p.name}` }; return }
+          if (p.categoryId !== 'cat_service' && !db.settings.allowOversell && p.stock < it.qty) { res = { ok: false, message: `Only ${p.stock} in stock for ${p.name}` }; return }
         }
         const totals = invoiceTotals(items, db.settings)
         const down = round2(Math.max(0, input.downPayment))
@@ -1061,6 +1081,15 @@ export const useDB = create<DBState>((set, get) => {
       set({ db })
       persist(db)
     },
+    importPlan: (plan, options, userId, fileName) => {
+      let result: ImportResult = { created: 0, updated: 0, skipped: 0, invoices: 0, categories: 0, brands: 0, suppliers: 0 }
+      mutate((db) => {
+        result = applyPlan(db, plan, options, userId, () => nextDocNumber(db, 'INV'))
+        const what = plan.kind === 'products' ? 'products' : plan.kind === 'customers' ? 'customers' : 'vendors'
+        pushLog(db, { userId, action: 'data.imported', entity: 'settings', description: `Imported ${what}${fileName ? ` from ${fileName}` : ''}: ${result.created} new, ${result.updated} updated, ${result.skipped} skipped${result.invoices ? `, ${result.invoices} opening balances (${db.settings.currencySymbol}${plan.totals.owed.toFixed(2)})` : ''}`, severity: 'warning' })
+      })
+      return result
+    },
     importDatabase: (db) => {
       if (!db || typeof db !== 'object' || !Array.isArray(db.products) || !db.settings) return false
       const next: Database = { ...db, version: DB_VERSION, invoices: Array.isArray(db.invoices) ? db.invoices : [], settings: { ...db.settings, invoiceTerms: db.settings.invoiceTerms ?? '', nextInvoiceNumber: db.settings.nextInvoiceNumber || 1, nextPaymentNumber: db.settings.nextPaymentNumber || 1 } }
@@ -1087,7 +1116,7 @@ window.addEventListener('storage', (e) => {
 let cacheTimer: number | null = null
 function saveCache(db: Database) {
   if (cacheTimer) window.clearTimeout(cacheTimer)
-  cacheTimer = window.setTimeout(() => { try { localStorage.setItem(STORAGE_KEY, JSON.stringify(db)) } catch { /* ignore */ } }, 250)
+  cacheTimer = window.setTimeout(() => writeLocalCopy(db), 250)
 }
 function applyRemote(change: RemoteChange) {
   const { db } = useDB.getState()

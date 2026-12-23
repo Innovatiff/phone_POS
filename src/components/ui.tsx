@@ -146,9 +146,9 @@ export function Select({ className, children, ...p }: React.SelectHTMLAttributes
 export function Textarea({ className, ...p }: React.TextareaHTMLAttributes<HTMLTextAreaElement>) {
   return <textarea className={cx('input min-h-[80px]', className)} {...p} />
 }
-export function Toggle({ checked, onChange, label, disabled }: { checked: boolean; onChange: (v: boolean) => void; label?: React.ReactNode; disabled?: boolean }) {
+export function Toggle({ checked, onChange, label, disabled, ariaLabel }: { checked: boolean; onChange: (v: boolean) => void; label?: React.ReactNode; disabled?: boolean; ariaLabel?: string }) {
   return (
-    <button type="button" disabled={disabled} onClick={() => onChange(!checked)} className={cx('inline-flex items-center gap-2.5 text-sm text-slate-700 disabled:opacity-50', !label && 'gap-0')}>
+    <button type="button" role="switch" aria-checked={checked} aria-label={ariaLabel} disabled={disabled} onClick={() => onChange(!checked)} className={cx('inline-flex items-center gap-2.5 text-sm text-slate-700 disabled:opacity-50', !label && 'gap-0')}>
       <span className={cx('relative inline-flex h-5 w-9 rounded-full transition-colors', checked ? 'bg-brand-600' : 'bg-slate-300')}>
         <span className={cx('absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform', checked ? 'translate-x-4' : 'translate-x-0.5')} />
       </span>

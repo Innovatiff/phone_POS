@@ -209,11 +209,12 @@ export default function Sell() {
         <div className="flex-1 min-h-0 overflow-y-auto -mx-1 px-1 pb-2">
           {filtered.length === 0 ? (
             <EmptyState icon={<Search size={22} />} title="No products found" description={q ? `Nothing matches "${q}". Try a different search or scan the barcode again.` : 'No products in this category.'} action={q ? <button className="btn-secondary" onClick={() => setQ('')}>Clear search</button> : undefined} />
-          ) : (
+          ) : (<>
             <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-2.5">
-              {filtered.map((p) => <ProductCard key={p.id} p={p} onAdd={() => add(p.id)} />)}
+              {filtered.slice(0, GRID_LIMIT).map((p) => <ProductCard key={p.id} p={p} oversell={settings.allowOversell} onAdd={() => add(p.id)} />)}
             </div>
-          )}
+            {filtered.length > GRID_LIMIT && <div className="text-center text-xs text-slate-400 py-3">Showing {GRID_LIMIT} of {filtered.length.toLocaleString()} products. Search or scan to find the others.</div>}
+          </>)}
         </div>
         <div className="hidden md:flex items-center gap-3 text-[11px] text-slate-400 shrink-0">
           <span><Kbd>F2</Kbd> Search</span><span><Kbd>F4</Kbd> Charge</span><span><Kbd>F8</Kbd> Hold</span><span><Kbd>Esc</Kbd> Clear search</span><span><Kbd>Enter</Kbd> Add scanned item</span>
@@ -376,16 +377,20 @@ function Row({ label, value, className }: { label: string; value: string; classN
   return <div className={cx('flex items-center justify-between text-slate-600', className)}><span>{label}</span><span className="tabular-nums font-medium">{value}</span></div>
 }
 
-function ProductCard({ p, onAdd }: { p: Product; onAdd: () => void }) {
+/** Product tiles drawn at once. A large catalog is reached by search or scan, not by scrolling. */
+const GRID_LIMIT = 60
+
+function ProductCard({ p, onAdd, oversell }: { p: Product; onAdd: () => void; oversell?: boolean }) {
   const service = p.categoryId === 'cat_service'
-  const out = !service && p.stock <= 0
+  const empty = !service && p.stock <= 0
+  const out = empty && !oversell
   const low = !service && !out && p.stock <= p.lowStockThreshold
   return (
     <button type="button" disabled={out} onClick={onAdd} className={cx('card p-3 text-left flex flex-col gap-2 min-h-[132px] transition-all active:scale-[0.98]', out ? 'opacity-45 cursor-not-allowed' : 'hover:shadow-pop hover:border-brand-200')}>
       <div className="flex items-start justify-between gap-2">
         <div className="w-11 h-11 rounded-xl bg-slate-100 flex items-center justify-center text-2xl">{p.emoji}</div>
         <div className="flex flex-col items-end gap-1">
-          {service ? <Badge tone="slate">Service</Badge> : out ? <Badge tone="red">Out</Badge> : low ? <Badge tone="amber">{p.stock} left</Badge> : <Badge tone="green">{p.stock} in stock</Badge>}
+          {service ? <Badge tone="slate">Service</Badge> : out ? <Badge tone="red">Out</Badge> : empty ? <Badge tone="amber">0 in stock</Badge> : low ? <Badge tone="amber">{p.stock} left</Badge> : <Badge tone="green">{p.stock} in stock</Badge>}
           {p.trackSerial && <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-slate-400"><Hash size={10} /> IMEI</span>}
         </div>
       </div>

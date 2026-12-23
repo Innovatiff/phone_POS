@@ -66,15 +66,26 @@ The Firebase web keys are not secrets (they identify the project; the security r
    - The **owner account**: Olu's name, login email, a password (8+ characters) and a 4-digit PIN. This is the administrator; it is a login *inside* the POS and is different from the store account.
 3. Finish → you land in the admin console of an empty store. Everything from here is normal daily use.
 
-## 5. Load the catalog and staff (10–20 min)
+## 5. Bring the data over from Lightspeed and add the staff (20–30 min)
 
-- **Staff**: Admin → Staff → add each employee with their own **4-digit PIN** and the permissions they should have. The PIN is what they use to open their shift on any register. Add a manager (email + password) if someone other than the owner should use the admin console.
-- **Registers**: Admin → Registers → rename them ("Front counter", "Repair desk") or add more.
-- **Products**: Admin → Catalog → *Add product*, or **Import CSV** from the Lightspeed export (SKU, name, category, price, cost, stock, barcode). Check a few prices after import.
-- **Customers**: Admin → Customers → *Import* from the Lightspeed customer export. Columns: name, phone, email, address **or** farm, notes, tags, storeCredit.
-- **Phones already being paid off**: for each customer who is paying for a device today, open Admin → Invoices & Accounts → *New invoice*, pick the customer and the device, enter what they have already paid as the down payment and the amount of each bi-weekly payment. Their balance and next due date then show on every register.
-- **Opening stock**: if the counts in the import are right, nothing more to do; otherwise Admin → Inventory → adjust.
-- Settings → Receipt: header and footer text. Settings → Invoices: the terms printed at the bottom of every invoice.
+**Before a large import:** Firebase's free (Spark) plan allows 20,000 saved records and 50,000 reads a day. A catalog of several thousand items plus customers uses most of that in one go, and when the limit is reached the registers stop saving until the next day. Switch the project to the **Blaze (pay as you go)** plan first: Firebase console → gear icon → *Usage and billing* → *Details & settings* → *Modify plan*. For one store the bill is normally a few cents to a couple of dollars a month. Set a budget alert at $5.
+
+1. **Export from Lightspeed** (keep the files; they are also the archive of the old system):
+   - Items and stock. R-Series: Inventory → Item Search → search with no filter → *Export*. X-Series: Catalog → Products → *Export list*.
+   - Customers. R-Series: Customers → Customers → *Export*. X-Series: Customers → *Export list*.
+   - Vendors (optional). R-Series: Inventory → Vendors → *Export*.
+2. **Admin → Import from Lightspeed.** Drop the files on the page (CSV or Excel). For each file the page shows what it thinks the file is, which column feeds which field, and what will happen: how many records are new, updated or skipped, the total stock units and value, and the total owed by customers. **Compare those totals with Lightspeed**, fix a column with the drop-downs if one was matched wrongly, then press *Import*. Nothing is saved before that.
+   - Stock counts below zero start at 0. Archived items are left out unless you turn them on.
+   - If the customer file has a balance column, each customer who owes money gets an open invoice "Balance carried over from Lightspeed" with the payment amount, frequency and first due date you choose on the page. Store credit is carried over too.
+   - A customer has an address or a farm. If the farm name is in a Lightspeed column (for example *Company*), choose that column for **Farm**.
+   - Importing the same file again updates the records; it does not duplicate them.
+3. **Opening day checklist** (same page, on the right): it must show no open items. Turn on **Sell items that show 0 in stock** for the first weeks: counts from another system are rarely exact, and a wrong count would otherwise block a sale.
+4. **Staff**: Admin → Staff → add each employee with their own **4-digit PIN** and the permissions they should have. The PIN is what they use to open their shift on any register. Add a manager (email + password) if someone other than the owner should use the admin console.
+5. **Registers**: Admin → Registers → rename them ("Front counter", "Repair desk") or add more.
+6. **Phones already being paid off** that are not in the Lightspeed balance column: Admin → Invoices & Accounts → *New invoice*, pick the customer and the device, enter what they have already paid as the down payment and the amount of each bi-weekly payment.
+7. Settings → Receipt: header and footer text. Settings → Invoices: the terms printed at the bottom of every invoice.
+
+What is not brought over: past sales and reports. They stay in Lightspeed; export its sales reports before the subscription ends.
 
 ## 6. Connect every device (2 min each)
 
@@ -104,7 +115,7 @@ A device that is lost or stolen: Firebase → Authentication → Users → reset
 - **Backups**: Firestore keeps the data redundantly in Google's data centers. Once a week, Admin → Settings → Data → **Export JSON** and keep the file (it is also the way to move to another system later).
 - **Erase everything** (Settings → Data → Danger zone → *Erase all*) wipes the cloud database and every device and reopens the setup wizard. Use it after a training run that created test sales, before the real first day. Export first if in doubt.
 - **Passwords and PINs**: anyone with the owner password or a manager account can see staff PINs under Staff. Change the owner password after training and remove staff who leave.
-- **Costs**: a single store sits inside Firebase's free tier most months (50k reads, 20k writes a day). Budget alerts: Firebase → Usage and billing → set a budget alert at $5.
+- **Costs**: use the Blaze (pay as you go) plan so a busy day or a large import can never stop the registers (see step 5). A single store normally costs from a few cents to a couple of dollars a month. Budget alerts: Firebase → Usage and billing → set a budget alert at $5.
 
 ## 8. Troubleshooting
 
@@ -117,4 +128,6 @@ A device that is lost or stolen: Firebase → Authentication → Users → reset
 | Two registers printed the same receipt number | Both sold within the same second while one was offline; the system skips used numbers once it reconnects. Harmless, but tell the provider if it repeats. |
 | Invoice or report does not print | The browser blocked the pop-up. Click the blocked pop-up icon in the address bar → *Always allow* for the site, then use the Print button again. |
 | "Locked. Only … can open this register" | Another employee's shift is still open on that computer. They unlock with their PIN, or an admin force-closes it in Admin → Registers & Shifts. |
+| "Quota exceeded" / changes stop saving during the day | The free Firebase plan's daily limit was reached. Switch the project to the Blaze plan (step 5); saving resumes at once and nothing entered on the registers is lost while the page stays open. |
+| An import file is not read | Save it from Excel as CSV or .xlsx (not the old .xls) and drop it again, or copy the rows and use *Paste rows instead*. |
 | A device shows older data | Reload the page; if it persists, Settings → Data → Disconnect, then sign in again. |

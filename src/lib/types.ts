@@ -48,6 +48,7 @@ export interface Brand {
 
 export interface Supplier {
   id: ID
+  externalId?: string
   name: string
   contactName?: string
   phone?: string
@@ -66,6 +67,8 @@ export interface ProductVariantAttr {
 
 export interface Product {
   id: ID
+  /** ID of the item in the system it was imported from (Lightspeed). */
+  externalId?: string
   sku: string
   barcode: string
   name: string
@@ -92,6 +95,8 @@ export interface Product {
 
 export interface Customer {
   id: ID
+  /** ID of the customer in the system it was imported from (Lightspeed). */
+  externalId?: string
   name: string
   phone: string
   email?: string
@@ -426,6 +431,8 @@ export interface Settings {
   nextPaymentNumber: number
   /** Text printed at the bottom of customer invoices (payment terms). */
   invoiceTerms: string
+  /** Let registers sell an item whose stock count shows 0 (the count then goes negative until it is corrected). */
+  allowOversell?: boolean
 }
 
 // ─── Customer invoices (phones and tablets on account) ──────────────────────
@@ -459,6 +466,8 @@ export interface InvoicePayment {
 }
 
 export interface Invoice {
+  /** 'import' for an opening balance brought over from the previous system. */
+  source?: 'import'
   id: ID
   number: string // INV-0001
   customerId: ID

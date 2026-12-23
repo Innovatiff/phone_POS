@@ -264,7 +264,7 @@ export function InvoiceFormModal({ open, customerId, onClose, onCreated, actor }
             <div className="relative"><Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" /><Input value={pq} onChange={(e) => setPq(e.target.value)} placeholder="Find a phone or tablet by name, SKU or IMEI" className="pl-9" /></div>
             <div className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-1.5">
               {products.map((p) => (
-                <button key={p.id} type="button" disabled={p.stock <= 0} onClick={() => addProduct(p)} className="flex items-center gap-2.5 rounded-lg border border-slate-200 px-2.5 py-2 text-left hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed">
+                <button key={p.id} type="button" disabled={p.stock <= 0 && !settings.allowOversell} onClick={() => addProduct(p)} className="flex items-center gap-2.5 rounded-lg border border-slate-200 px-2.5 py-2 text-left hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed">
                   <span className="w-8 h-8 rounded-md bg-slate-100 flex items-center justify-center text-base shrink-0">{p.emoji}</span>
                   <span className="min-w-0 flex-1"><span className="block text-sm font-medium text-slate-800 truncate">{p.name}</span><span className="block text-[11px] text-slate-500">{p.stock > 0 ? `${p.stock} in stock` : 'Out of stock'}</span></span>
                   <span className="text-sm font-semibold tabular-nums shrink-0">{money(p.price)}</span>

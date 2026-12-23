@@ -20,6 +20,7 @@ const Promotions = lazy(() => import('@/pages/admin/Promotions'))
 const Customers = lazy(() => import('@/pages/admin/Customers'))
 const CustomerDetail = lazy(() => import('@/pages/admin/CustomerDetail'))
 const Invoices = lazy(() => import('@/pages/admin/Invoices'))
+const ImportPage = lazy(() => import('@/pages/admin/Import'))
 const Repairs = lazy(() => import('@/pages/admin/Repairs'))
 const Staff = lazy(() => import('@/pages/admin/Staff'))
 const Registers = lazy(() => import('@/pages/admin/Registers'))
@@ -58,6 +59,7 @@ export default function App() {
             <Route path="customers" element={<Customers />} />
             <Route path="customers/:id" element={<CustomerDetail />} />
             <Route path="invoices" element={<Invoices />} />
+            <Route path="import" element={<ImportPage />} />
             <Route path="repairs" element={<Repairs />} />
             <Route path="staff" element={<Staff />} />
             <Route path="registers" element={<Registers />} />

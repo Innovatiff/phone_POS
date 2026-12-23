@@ -14,7 +14,7 @@ type Tab = 'store' | 'tax' | 'receipt' | 'invoices' | 'data'
 type Draft = SettingsType
 const TAB_KEYS: Record<Exclude<Tab, 'data'>, Array<keyof SettingsType>> = {
   store: ['storeName', 'tagline', 'address', 'phone', 'email', 'website'],
-  tax: ['currency', 'currencySymbol', 'locale', 'taxName', 'taxRate', 'taxInclusive', 'numberPrefix', 'openingFloatDefault', 'cashierMaxDiscountPercent', 'requireManagerForRefund', 'requireManagerForVoid'],
+  tax: ['currency', 'currencySymbol', 'locale', 'taxName', 'taxRate', 'taxInclusive', 'numberPrefix', 'openingFloatDefault', 'cashierMaxDiscountPercent', 'requireManagerForRefund', 'requireManagerForVoid', 'allowOversell'],
   receipt: ['receiptHeader', 'receiptFooter', 'autoPrintReceipt'],
   invoices: ['invoiceTerms'],
 }
@@ -175,6 +175,7 @@ export default function Settings() {
               <div className="flex flex-col gap-3 pt-5">
                 <Toggle checked={draft.requireManagerForRefund} onChange={(v) => set('requireManagerForRefund', v)} label="Require manager PIN for refunds" />
                 <Toggle checked={draft.requireManagerForVoid} onChange={(v) => set('requireManagerForVoid', v)} label="Require manager PIN to void a sale" />
+                <Toggle checked={!!draft.allowOversell} onChange={(v) => set('allowOversell', v)} label="Let registers sell items that show 0 in stock" />
               </div>
               <div className="text-xs text-slate-500 rounded-lg bg-blue-50 text-blue-800 p-3 flex gap-2"><Info size={14} className="shrink-0 mt-0.5" /><span>Cashiers whose permissions already include refund / void still need approval when these toggles are on. Admins are never prompted.</span></div>
             </div>
