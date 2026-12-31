@@ -67,6 +67,9 @@ export function openPrint(title: string, body: string): boolean {
       const style = w.document.createElement('style')
       style.textContent = `@page{size:${ROLL_MM}mm ${rollLengthMm(px)}mm;margin:0}`
       w.document.head.appendChild(style)
+      // close the window once the document has gone to the printer (or the dialog was cancelled),
+      // so registers that print without a dialog do not pile up windows
+      w.addEventListener('afterprint', () => { try { w.close() } catch { /* already closed */ } })
       w.print()
     } catch { /* window closed */ }
   }, 300)

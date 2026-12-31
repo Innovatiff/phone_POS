@@ -113,7 +113,14 @@ What is not brought over: past sales and reports. They stay in Lightspeed; expor
 3. The screen says **Set up this register**: sign in with the **admin** email and password, then choose which register this computer is (Register 1, Register 2, …). That choice stays on the computer.
 4. From now on the computer shows the PIN pad. To move a computer to another register later: *Change register (admin only)* at the bottom of the PIN screen.
 5. **Receipt printer (80 mm).** Everything the register prints is made for the 80 mm receipt printer: sale receipts, invoices, payment receipts, store credit slips, account statements, repair tickets and the shift and end-of-day reports. Nothing at the register uses letter paper. Set it up once per computer: print the first receipt, and in the print window choose the receipt printer as **Destination**, open **More settings**, set **Margins: None**, **Scale: 100** and turn **Headers and footers** off. Chrome remembers these. In the printer's own settings (Windows: Printers & scanners → the printer → Printing preferences) choose the **80 mm roll** paper (often named "80 x 297 mm" or "80mm Receipt") and make this printer the computer's default. Allow pop-ups for the site so the print window can open, and enable **Settings → Receipt → Auto-print** on the register computers. Cash drawers connected through the printer open on cash sales automatically with the printer's kick command enabled in the driver.
-6. **Letter paper** is used in one place only: **Admin → Reports → Print**, for the owner's reports on the office printer.
+6. **Print without the print window (optional).** Do step 5 first so Chrome knows the receipt printer and the margins. Then make a desktop shortcut for the register: right-click the desktop → New → Shortcut, and paste this as the location (one line, with the store's own address in place of `YOUR-SITE`):
+
+   ```
+   "C:\Program Files\Google\Chrome\Application\chrome.exe" --kiosk-printing --user-data-dir="C:\PhoneManPOS" --app=https://YOUR-SITE.netlify.app/cashier
+   ```
+
+   Name it "Phone Man Register" and always open the register with it. Everything then prints straight to the receipt printer and the print window closes by itself. The shortcut keeps its own Chrome profile (`C:\PhoneManPOS`), so the first time it opens, sign in with the store account, set up the register and print one receipt the normal way (step 5) once more. Use the normal Chrome for Admin → Reports: inside this shortcut every print goes to the receipt printer without asking.
+7. **Letter paper** is used in one place only: **Admin → Reports → Print**, for the owner's reports on the office printer.
 
 ### The employee's day
 
