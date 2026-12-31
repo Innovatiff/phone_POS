@@ -189,6 +189,10 @@ function startListeners(apply: ApplyFn, applySettings: ApplySettingsFn) {
   for (const col of COLLECTIONS) {
     const un = onSnapshot(
       collection(fs, path(col)),
+      // The users list waits for the server when the saved copy is empty (see below). The server
+      // confirming "still empty" changes nothing but the snapshot's metadata, and Firestore only
+      // reports that when asked to: without it a new, empty store never finished loading.
+      { includeMetadataChanges: col === 'users' },
       (snap) => {
         const sorter = SORTERS[col]
         if (!firstSeen.has(col)) {
@@ -223,7 +227,8 @@ function startListeners(apply: ApplyFn, applySettings: ApplySettingsFn) {
     )
     unsubs.push(un)
   }
-  unsubs.push(onSnapshot(doc(fs, path('meta'), 'settings'), (snap) => {
+  // Same for the settings document: "does not exist" from the saved copy must be confirmed by the server.
+  unsubs.push(onSnapshot(doc(fs, path('meta'), 'settings'), { includeMetadataChanges: true }, (snap) => {
     const data = snap.exists() ? (snap.data() as DocumentData as Settings) : null
     const first = !firstSeen.has('settings')
     if (first && !data && snap.metadata.fromCache) return
