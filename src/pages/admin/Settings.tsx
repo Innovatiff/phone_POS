@@ -191,6 +191,7 @@ export default function Settings() {
               <Field label="Header" hint="Printed under the store address"><Textarea value={draft.receiptHeader} onChange={(e) => set('receiptHeader', e.target.value)} /></Field>
               <Field label="Footer" hint="Return policy, warranty terms, thank-you note"><Textarea value={draft.receiptFooter} onChange={(e) => set('receiptFooter', e.target.value)} className="min-h-[110px]" /></Field>
               <Toggle checked={draft.autoPrintReceipt} onChange={(v) => set('autoPrintReceipt', v)} label={<span>Auto-print receipt after each sale <span className="text-xs text-slate-400">— opens the print dialog automatically</span></span>} />
+              <div className="rounded-lg bg-slate-50 border border-slate-100 p-3 text-xs text-slate-600 leading-relaxed"><b className="text-slate-800">80 mm receipt printer.</b> Receipts, invoices, payment receipts, store credit slips, statements, repair tickets and the end-of-day report all print on the 80 mm roll. In the print window choose the receipt printer, set margins to <b>None</b> and turn headers and footers off: the browser remembers it. Only Admin → Reports prints on letter paper.</div>
             </div>
             <SaveBar t="receipt" />
           </Card>

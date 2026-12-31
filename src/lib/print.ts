@@ -1,58 +1,120 @@
-// Printable documents: customer invoices, payment receipts, account statements and the end-of-shift report.
-// Each builder returns plain HTML; openPrint() puts it in its own window and opens the print dialog.
-import type { Customer, Database, Invoice, InvoicePayment, Shift } from './types'
+// Printable documents for the 80 mm receipt printer: sale receipts, customer invoices, payment
+// receipts, store credit slips, account statements, repair tickets, purchase orders and the
+// shift / end of day report. Each builder returns plain HTML; openPrint() puts it in its own
+// window, sizes the page to the roll and opens the print dialog.
+// (Letter size is used only by the admin Reports page, which prints itself.)
+import type { Customer, Database, Invoice, InvoicePayment, PurchaseOrder, RepairTicket, Shift, Transaction } from './types'
 import { PAYMENT_LABELS, CASH_DENOMINATIONS } from './pos'
 import { FREQUENCY_EVERY, FREQUENCY_LABELS, accountSummary, customerPlace, invoiceDue, schedule } from './invoices'
-import { fmtDate, fmtDateTime, fmtTime, money, round2 } from './utils'
+import { fmtDate, fmtDateTime, fmtTime, money, round2, titleCase } from './utils'
 
 const esc = (v: unknown) => String(v ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c] ?? c)
 const day = (d: string | undefined) => (d ? fmtDate(d.length <= 10 ? `${d}T12:00:00` : d) : '—')
+const shortDay = (d: string | undefined) => (d ? fmtDate(d.length <= 10 ? `${d}T12:00:00` : d, 'MMM d, yy') : '—')
 
+/** Paper roll width and the width the printer can actually print on (80 mm rolls print 72 mm). */
+export const ROLL_MM = 80
+export const PRINT_MM = 72
+
+// Thermal printers print pure black at low resolution: no greys, no backgrounds, no thin hairlines.
 const CSS = `
 *{box-sizing:border-box}
-body{font-family:Inter,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;font-size:12.5px;line-height:1.45;color:#0f172a;margin:0;padding:28px 32px;-webkit-print-color-adjust:exact;print-color-adjust:exact}
-h1{font-size:26px;letter-spacing:.04em;margin:0;font-weight:800}
-h2{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:#64748b;margin:22px 0 6px;font-weight:700}
-table{width:100%;border-collapse:collapse}
-th{font-size:10.5px;text-transform:uppercase;letter-spacing:.06em;color:#64748b;text-align:left;padding:7px 8px;border-bottom:2px solid #0f172a;font-weight:700}
-td{padding:7px 8px;border-bottom:1px solid #e2e8f0;vertical-align:top}
-.r{text-align:right}.c{text-align:center}.b{font-weight:700}.muted{color:#64748b}.small{font-size:11px}.mono{font-family:ui-monospace,Menlo,Consolas,monospace}
-.head{display:flex;justify-content:space-between;align-items:flex-start;gap:24px;padding-bottom:16px;border-bottom:3px solid #0f172a}
-.store{font-size:18px;font-weight:800}
-.grid{display:flex;gap:24px;margin-top:16px}.grid>div{flex:1}
-.box{border:1px solid #e2e8f0;border-radius:8px;padding:10px 12px}
-.totals{margin-left:auto;width:290px;margin-top:10px}.totals td{border:0;padding:4px 8px}
-.totals .grand td{border-top:2px solid #0f172a;font-size:15px;font-weight:800;padding-top:8px}
-.badge{display:inline-block;border:2px solid #0f172a;border-radius:6px;padding:2px 10px;font-weight:800;letter-spacing:.08em;font-size:12px}
-.paid{border-color:#047857;color:#047857}.void{border-color:#b91c1c;color:#b91c1c}.over{border-color:#b45309;color:#b45309}
-.sign{display:flex;gap:40px;margin-top:44px}.sign div{flex:1;border-top:1px solid #0f172a;padding-top:5px;font-size:11px;color:#64748b}
-.terms{margin-top:18px;font-size:11px;color:#475569;white-space:pre-wrap}
-.foot{margin-top:22px;text-align:center;font-size:11px;color:#94a3b8}
-.kpis{display:flex;gap:10px;margin-top:14px}.kpis>div{flex:1;border:1px solid #e2e8f0;border-radius:8px;padding:9px 11px}
-.kpis .v{font-size:17px;font-weight:800}.kpis .l{font-size:10px;text-transform:uppercase;letter-spacing:.06em;color:#64748b}
-.two{display:flex;gap:24px}.two>div{flex:1}
-@page{margin:10mm}
-@media print{body{padding:0}.noprint{display:none}}
+html,body{margin:0;padding:0;background:#fff}
+body{width:${PRINT_MM}mm;margin:0 auto;padding:3mm 0 6mm;font-family:Arial,Helvetica,"Segoe UI",sans-serif;font-size:12px;line-height:1.35;color:#000;-webkit-print-color-adjust:exact;print-color-adjust:exact;word-wrap:break-word;overflow-wrap:anywhere}
+.c{text-align:center}.r{text-align:right}.b{font-weight:700}.sm{font-size:11px}.xs{font-size:10px}.lg{font-size:15px;font-weight:700}.xl{font-size:19px;font-weight:800}
+.mono{font-family:"Courier New",Consolas,monospace}
+.store{font-size:17px;font-weight:800;text-align:center;text-transform:uppercase;letter-spacing:.02em}
+.title{font-size:15px;font-weight:800;text-align:center;letter-spacing:.06em;margin-top:1mm}
+.hr{border-top:1px dashed #000;margin:2mm 0}.hr2{border-top:2px solid #000;margin:2mm 0}
+.row{display:flex;justify-content:space-between;gap:3mm}.row>span:first-child{flex:1 1 auto;min-width:0}.row>span:last-child{flex:0 0 auto;text-align:right;white-space:nowrap}
+.row.wrap>span:last-child{white-space:normal;max-width:62%}
+.sec{font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.06em;margin:0 0 1mm}
+.item{margin-bottom:1.5mm}.pre{white-space:pre-wrap}
+.tag{display:inline-block;border:2px solid #000;padding:0 2mm;font-weight:800;letter-spacing:.06em}
+table{width:100%;border-collapse:collapse}th{font-size:10px;text-transform:uppercase;text-align:left;font-weight:800;border-bottom:1px solid #000;padding:.6mm 0}td{padding:.6mm 0;vertical-align:top}
+th.r,td.r{text-align:right;padding-left:1.5mm;white-space:nowrap}th.c,td.c{text-align:center}
+.sign{margin-top:11mm;border-top:1px solid #000;padding-top:1mm;font-size:10px}
+.foot{text-align:center;font-size:11px;margin-top:2mm;white-space:pre-wrap}
+.cut{height:4mm}
+@page{size:${ROLL_MM}mm 297mm;margin:0}
+@media screen{html{background:#e2e8f0}body{background:#fff;margin:12px auto;padding:5mm 4mm 8mm;width:${ROLL_MM}mm;box-shadow:0 1px 6px rgba(0,0,0,.25)}}
 `
 
+/**
+ * Opens the document in its own window and prints it. The page is made exactly as long as the
+ * document, so the roll printer feeds and cuts once at the end instead of splitting it into pages.
+ */
+/** The complete page for one printed document. */
+export function printPageHTML(title: string, body: string): string {
+  return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title><style>${CSS}</style></head><body>${body}<div class="cut"></div></body></html>`
+}
+
+/** Page length in millimetres for a document that is `px` CSS pixels tall on screen (the on-screen padding is the feed before the cut). */
+export function rollLengthMm(px: number): number {
+  return Math.min(3000, Math.max(50, Math.ceil((px * 25.4) / 96) + 1))
+}
+
 export function openPrint(title: string, body: string): boolean {
-  const w = window.open('', '_blank', 'width=900,height=1000')
+  const w = window.open('', '_blank', 'width=420,height=760')
   if (!w) return false
-  w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title><style>${CSS}</style></head><body>${body}</body></html>`)
+  w.document.write(printPageHTML(title, body))
   w.document.close()
   w.focus()
-  setTimeout(() => { try { w.print() } catch { /* window closed */ } }, 300)
+  setTimeout(() => {
+    try {
+      // the height of the document itself, never of the window: a short receipt must not feed a long strip of blank paper
+      const px = w.document.body.offsetHeight
+      const style = w.document.createElement('style')
+      style.textContent = `@page{size:${ROLL_MM}mm ${rollLengthMm(px)}mm;margin:0}`
+      w.document.head.appendChild(style)
+      w.print()
+    } catch { /* window closed */ }
+  }, 300)
   return true
 }
 
-function storeHead(db: Database, docTitle: string, right: string): string {
+const hr = '<div class="hr"></div>'
+const hr2 = '<div class="hr2"></div>'
+const row = (label: string, value: string, cls = '') => `<div class="row${cls ? ` ${cls}` : ''}"><span>${label}</span><span>${value}</span></div>`
+const sec = (title: string) => `<div class="sec">${title}</div>`
+const sign = (label: string) => `<div class="sign">${label}</div>`
+
+/** Store name and contact, then the document title with its lines (number, date, status). */
+function head(db: Database, docTitle: string, lines: string[] = [], withHeader = false): string {
   const s = db.settings
-  return `<div class="head"><div><div class="store">${esc(s.storeName)}</div><div class="muted small">${[s.address, s.phone, s.email, s.website].filter(Boolean).map(esc).join(' · ')}</div></div><div class="r"><h1>${esc(docTitle)}</h1>${right}</div></div>`
+  return `<div class="store">${esc(s.storeName)}</div>
+${[s.address, s.phone].filter(Boolean).map((x) => `<div class="c sm">${esc(x)}</div>`).join('')}
+${withHeader && s.receiptHeader ? `<div class="c sm pre" style="margin-top:1mm">${esc(s.receiptHeader)}</div>` : ''}
+${hr2}<div class="title">${esc(docTitle)}</div>${lines.join('')}${hr}`
 }
 
-function customerBlock(c: Customer | undefined, label = 'Bill to'): string {
+function customerBlock(c: Customer | undefined, label = 'Customer'): string {
   const place = customerPlace(c)
-  return `<div class="box"><h2 style="margin-top:0">${label}</h2><div class="b" style="font-size:14px">${esc(c?.name ?? 'Customer')}</div>${c?.phone ? `<div>${esc(c.phone)}</div>` : ''}${c?.email ? `<div>${esc(c.email)}</div>` : ''}${place ? `<div>${place.kind === 'farm' ? 'Farm: ' : ''}${esc(place.value)}</div>` : ''}</div>`
+  return `${sec(label)}<div class="b" style="font-size:13px">${esc(c?.name ?? 'Customer')}</div>${c?.phone ? `<div>${esc(c.phone)}</div>` : ''}${place ? `<div>${place.kind === 'farm' ? 'Farm: ' : ''}${esc(place.value)}</div>` : ''}${hr}`
+}
+
+// ─── Sale receipt ───────────────────────────────────────────────────────────
+export function saleReceiptHTML(db: Database, tx: Transaction): string {
+  const s = db.settings
+  const cashier = db.users.find((u) => u.id === tx.userId)
+  const customer = tx.customerId ? db.customers.find((c) => c.id === tx.customerId) : undefined
+  const register = db.registers.find((r) => r.id === tx.registerId)
+  const orig = tx.refundOf ? db.transactions.find((t) => t.id === tx.refundOf) : undefined
+  const kind = tx.type === 'refund' ? 'RETURN' : tx.status === 'voided' ? 'VOIDED SALE' : 'SALE RECEIPT'
+  return `
+${head(db, kind, [`<div class="c mono b">${esc(tx.number)}</div>`], true)}
+${orig ? row('Return of', esc(orig.number)) : ''}${row('Date', fmtDateTime(tx.createdAt))}${row('Register', esc(register?.name ?? tx.registerId))}${row('Served by', esc(cashier?.name ?? '—'))}${customer ? row('Customer', esc(customer.name), 'wrap') : ''}
+${hr}
+${tx.lines.map((l) => `<div class="item"><div class="b">${esc(l.name)}</div>${l.serial ? `<div class="mono sm">IMEI ${esc(l.serial)}</div>` : ''}${row(`${Math.abs(l.qty)} x ${money(l.unitPrice)}${l.unitPrice !== l.originalPrice ? ` (was ${money(l.originalPrice)})` : ''}${l.discountAmount !== 0 ? ` -${money(Math.abs(l.discountAmount))}` : ''}`, money(l.lineTotal))}</div>`).join('')}
+${hr}
+${row('Subtotal', money(tx.subtotal))}${tx.discountTotal !== 0 ? row(`Discounts${tx.promoCode ? ` (${esc(tx.promoCode)})` : ''}`, `-${money(Math.abs(tx.discountTotal))}`) : ''}${row(`${esc(s.taxName)} (${s.taxRate}%)`, money(tx.taxTotal))}
+${hr2}${row('TOTAL', money(tx.total), 'xl')}${hr}
+${tx.payments.map((p) => row(`${esc(PAYMENT_LABELS[p.method] ?? p.method)}${p.cardLast4 ? ` **** ${esc(p.cardLast4)}` : ''}${p.reference ? ` ${esc(p.reference)}` : ''}`, money(p.tendered ?? p.amount))).join('')}
+${tx.change > 0 ? row('Change', money(tx.change), 'b') : ''}
+${tx.type === 'refund' && customer ? `${hr}<div class="b">Returned to store credit.</div><div>${esc(customer.name)} now has ${money(customer.storeCredit)} store credit.</div>` : ''}
+${tx.note ? `<div class="sm" style="margin-top:1mm">Note: ${esc(tx.note)}</div>` : ''}
+${tx.status === 'voided' ? `<div class="c b" style="margin-top:2mm">*** VOIDED${tx.voidReason ? `: ${esc(tx.voidReason)}` : ''} ***</div>` : ''}
+${hr}<div class="foot">${esc(s.receiptFooter)}</div>${s.website ? `<div class="c xs">${esc(s.website)}</div>` : ''}`
 }
 
 // ─── Invoice ────────────────────────────────────────────────────────────────
@@ -62,36 +124,30 @@ export function invoiceHTML(db: Database, inv: Invoice): string {
   const sch = schedule(inv)
   const due = invoiceDue(inv)
   const s = db.settings
-  const status = inv.status === 'paid' ? '<span class="badge paid">PAID IN FULL</span>' : inv.status === 'void' ? '<span class="badge void">VOID</span>' : due.overdueAmount > 0 ? '<span class="badge over">PAST DUE</span>' : '<span class="badge">OPEN</span>'
+  const status = inv.status === 'paid' ? 'PAID IN FULL' : inv.status === 'void' ? 'VOID' : due.overdueAmount > 0 ? 'PAST DUE' : 'OPEN'
   const down = inv.payments.filter((p) => p.kind === 'down').reduce((a, p) => a + p.amount, 0)
+  const stateOf = (x: (typeof sch)[number]) => (x.status === 'paid' ? 'Paid' : x.status === 'overdue' ? 'PAST DUE' : x.status === 'due' ? 'Due today' : x.status === 'partial' ? `Paid ${money(x.paid)}` : '')
   return `
-${storeHead(db, 'INVOICE', `<div class="mono b" style="font-size:15px">${esc(inv.number)}</div><div class="muted small">Date ${fmtDate(inv.createdAt)}</div><div style="margin-top:6px">${status}</div>`)}
-<div class="grid">${customerBlock(c)}
-<div class="box"><h2 style="margin-top:0">Payment plan</h2>
-${inv.installment > 0 ? `<div class="b" style="font-size:14px">${money(inv.installment)} ${esc(FREQUENCY_EVERY[inv.frequency])}</div><div>First payment ${day(inv.firstDueAt)}${due.lastDueAt ? ` · last ${day(due.lastDueAt)}` : ''}</div><div>${sch.length} payment${sch.length === 1 ? '' : 's'} · ${FREQUENCY_LABELS[inv.frequency]}</div>` : '<div class="b" style="font-size:14px">Paid at purchase</div>'}
-<div class="muted small">Sold by ${esc(seller?.name ?? '—')}</div></div></div>
-<h2>Items</h2>
-<table><thead><tr><th>Description</th><th>IMEI / Serial</th><th class="c">Qty</th><th class="r">Price</th><th class="r">Amount</th></tr></thead><tbody>
-${inv.items.map((i) => `<tr><td class="b">${esc(i.description)}</td><td class="mono small">${esc(i.serial ?? '—')}</td><td class="c">${i.qty}</td><td class="r">${money(i.unitPrice)}</td><td class="r">${money(i.qty * i.unitPrice)}</td></tr>`).join('')}
-</tbody></table>
-<table class="totals"><tbody>
-<tr><td>Subtotal</td><td class="r">${money(inv.subtotal)}</td></tr>
-<tr><td>${esc(s.taxName)} (${s.taxRate}%)${s.taxInclusive ? ' incl.' : ''}</td><td class="r">${money(inv.tax)}</td></tr>
-<tr class="b"><td>Total</td><td class="r">${money(inv.total)}</td></tr>
-${down > 0 ? `<tr><td>Down payment</td><td class="r">-${money(down)}</td></tr>` : ''}
-${inv.paid - down > 0.005 ? `<tr><td>Payments received</td><td class="r">-${money(inv.paid - down)}</td></tr>` : ''}
-<tr class="grand"><td>Balance due</td><td class="r">${money(inv.status === 'void' ? 0 : inv.balance)}</td></tr>
-</tbody></table>
-${sch.length ? `<h2>Payment schedule</h2><table><thead><tr><th>#</th><th>Due date</th><th class="r">Amount</th><th class="r">Paid</th><th>Status</th></tr></thead><tbody>
-${sch.map((x) => `<tr><td>${x.n}</td><td>${day(x.dueAt)}</td><td class="r">${money(x.amount)}</td><td class="r">${x.paid > 0 ? money(x.paid) : '—'}</td><td class="${x.status === 'overdue' ? 'b' : ''}">${x.status === 'paid' ? 'Paid' : x.status === 'overdue' ? 'PAST DUE' : x.status === 'due' ? 'Due today' : x.status === 'partial' ? 'Part paid' : 'Upcoming'}</td></tr>`).join('')}
+${head(db, 'INVOICE', [`<div class="c mono lg">${esc(inv.number)}</div>`, `<div class="c" style="margin-top:1mm"><span class="tag">${status}</span></div>`])}
+${row('Date', fmtDate(inv.createdAt))}${row('Sold by', esc(seller?.name ?? '—'))}
+${hr}${customerBlock(c)}
+${sec('Items')}
+${inv.items.map((i) => `<div class="item"><div class="b">${esc(i.description)}</div>${i.serial ? `<div class="mono sm">IMEI ${esc(i.serial)}</div>` : ''}${row(`${i.qty} x ${money(i.unitPrice)}`, money(i.qty * i.unitPrice))}</div>`).join('')}
+${hr}
+${row('Subtotal', money(inv.subtotal))}${row(`${esc(s.taxName)} (${s.taxRate}%)${s.taxInclusive ? ' incl.' : ''}`, money(inv.tax))}${row('Total', money(inv.total), 'b')}
+${down > 0 ? row('Down payment', `-${money(down)}`) : ''}${inv.paid - down > 0.005 ? row('Payments received', `-${money(inv.paid - down)}`) : ''}
+${hr2}${row('BALANCE DUE', money(inv.status === 'void' ? 0 : inv.balance), 'xl')}${hr}
+${sec('Payment plan')}
+${inv.installment > 0 ? `<div class="lg">${money(inv.installment)} ${esc(FREQUENCY_EVERY[inv.frequency])}</div><div>First payment ${day(inv.firstDueAt)}</div>${due.lastDueAt ? `<div>Last payment ${day(due.lastDueAt)}</div>` : ''}<div>${sch.length} payment${sch.length === 1 ? '' : 's'} · ${FREQUENCY_LABELS[inv.frequency]}</div>` : '<div class="b">Paid at purchase</div>'}
+${sch.length ? `${hr}${sec('Payment schedule')}<table><tbody>
+${sch.map((x) => `<tr><td>${x.n}.</td><td>${shortDay(x.dueAt)}</td><td class="r">${money(x.amount)}</td><td class="r${x.status === 'overdue' || x.status === 'due' ? ' b' : ''}">${stateOf(x)}</td></tr>`).join('')}
 </tbody></table>` : ''}
-${inv.payments.length ? `<h2>Payments received</h2><table><thead><tr><th>Receipt</th><th>Date</th><th>Method</th><th class="r">Amount</th></tr></thead><tbody>
-${inv.payments.map((p) => `<tr><td class="mono">${esc(p.number)}</td><td>${fmtDateTime(p.createdAt)}</td><td>${esc(PAYMENT_LABELS[p.method] ?? p.method)}${p.kind === 'down' ? ' (down payment)' : ''}${p.reference ? ` · ${esc(p.reference)}` : ''}</td><td class="r">${money(p.amount)}</td></tr>`).join('')}
-</tbody></table>` : ''}
-${inv.notes ? `<h2>Notes</h2><div>${esc(inv.notes)}</div>` : ''}
-${inv.status === 'void' ? `<h2>Voided</h2><div>${fmtDateTime(inv.voidedAt)} · ${esc(inv.voidReason ?? '')}</div>` : ''}
-${s.invoiceTerms ? `<div class="terms">${esc(s.invoiceTerms)}</div>` : ''}
-<div class="sign"><div>Customer signature</div><div>Date</div><div>Store representative</div></div>
+${inv.payments.length ? `${hr}${sec('Payments received')}
+${inv.payments.map((p) => `<div class="item">${row(`<span class="mono">${esc(p.number)}</span>`, money(p.amount), 'b')}<div class="sm">${fmtDateTime(p.createdAt)} · ${esc(PAYMENT_LABELS[p.method] ?? p.method)}${p.kind === 'down' ? ' (down payment)' : ''}${p.reference ? ` · ${esc(p.reference)}` : ''}</div></div>`).join('')}` : ''}
+${inv.notes ? `${hr}${sec('Notes')}<div>${esc(inv.notes)}</div>` : ''}
+${inv.status === 'void' ? `${hr}${sec('Voided')}<div>${fmtDateTime(inv.voidedAt)}</div><div>${esc(inv.voidReason ?? '')}</div>` : ''}
+${s.invoiceTerms ? `${hr}<div class="sm pre">${esc(s.invoiceTerms)}</div>` : ''}
+${sign('Customer signature')}
 <div class="foot">${esc(s.receiptFooter)}</div>`
 }
 
@@ -105,24 +161,18 @@ export function paymentReceiptHTML(db: Database, inv: Invoice, pay: InvoicePayme
   const isLast = idx === inv.payments.length - 1
   const due = invoiceDue(inv)
   return `
-${storeHead(db, 'PAYMENT RECEIPT', `<div class="mono b" style="font-size:15px">${esc(pay.number)}</div><div class="muted small">${fmtDateTime(pay.createdAt)}</div>${balanceAfter <= 0.005 ? '<div style="margin-top:6px"><span class="badge paid">PAID IN FULL</span></div>' : ''}`)}
-<div class="grid">${customerBlock(c, 'Received from')}
-<div class="box"><h2 style="margin-top:0">Applied to</h2><div class="b mono" style="font-size:14px">${esc(inv.number)}</div><div>${inv.items.map((i) => esc(i.description)).join(', ')}</div>${inv.items.filter((i) => i.serial).map((i) => `<div class="mono small muted">IMEI ${esc(i.serial)}</div>`).join('')}</div></div>
-<div class="kpis">
-<div><div class="l">Amount received</div><div class="v">${money(pay.amount)}</div></div>
-<div><div class="l">Method</div><div class="v">${esc(PAYMENT_LABELS[pay.method] ?? pay.method)}</div></div>
-<div><div class="l">Balance after payment</div><div class="v">${money(balanceAfter)}</div></div>
-</div>
-<table class="totals" style="width:340px"><tbody>
-<tr><td>Invoice total</td><td class="r">${money(inv.total)}</td></tr>
-<tr><td>Paid before this payment</td><td class="r">${money(round2(paidAfter - pay.amount))}</td></tr>
-<tr class="b"><td>This payment${pay.kind === 'down' ? ' (down payment)' : ''}</td><td class="r">${money(pay.amount)}</td></tr>
-<tr class="grand"><td>Remaining balance</td><td class="r">${money(balanceAfter)}</td></tr>
-</tbody></table>
-${pay.reference ? `<div class="small muted">Reference: ${esc(pay.reference)}</div>` : ''}${pay.note ? `<div class="small muted">Note: ${esc(pay.note)}</div>` : ''}
-${isLast && inv.status === 'open' && due.next ? `<h2>Next payment</h2><div class="box"><span class="b" style="font-size:14px">${money(due.nextAmount)}</span> due <span class="b">${day(due.next.dueAt)}</span>${due.overdueAmount > 0 ? ` · <span class="b">${money(due.overdueAmount)} past due</span>` : ''} · ${FREQUENCY_LABELS[inv.frequency]} plan</div>` : ''}
-<div class="sign"><div>Received by ${esc(taker?.name ?? '')}</div><div>Customer signature</div></div>
-<div class="foot">Thank you for your payment. ${esc(db.settings.storeName)}</div>`
+${head(db, 'PAYMENT RECEIPT', [`<div class="c mono lg">${esc(pay.number)}</div>`, balanceAfter <= 0.005 ? '<div class="c" style="margin-top:1mm"><span class="tag">PAID IN FULL</span></div>' : ''])}
+${row('Date', fmtDateTime(pay.createdAt))}${row('Received by', esc(taker?.name ?? '—'))}
+${hr}${customerBlock(c, 'Received from')}
+${sec('Applied to')}
+<div class="mono b">${esc(inv.number)}</div>${inv.items.map((i) => `<div>${esc(i.description)}</div>${i.serial ? `<div class="mono sm">IMEI ${esc(i.serial)}</div>` : ''}`).join('')}
+${hr2}${row(`PAID${pay.kind === 'down' ? ' (down payment)' : ''}`, money(pay.amount), 'xl')}${row('Method', esc(PAYMENT_LABELS[pay.method] ?? pay.method))}${pay.reference ? row('Reference', esc(pay.reference), 'wrap') : ''}${hr}
+${row('Invoice total', money(inv.total))}${row('Paid before', money(round2(paidAfter - pay.amount)))}${row('This payment', money(pay.amount))}
+${hr2}${row('Remaining balance', money(balanceAfter), 'lg')}
+${isLast && inv.status === 'open' && due.next ? `${hr}${sec('Next payment')}<div class="lg">${money(due.nextAmount)}</div><div>due ${day(due.next.dueAt)} · ${FREQUENCY_LABELS[inv.frequency]} plan</div>${due.overdueAmount > 0 ? `<div class="b">${money(due.overdueAmount)} past due</div>` : ''}` : ''}
+${pay.note ? `${hr}<div class="sm">Note: ${esc(pay.note)}</div>` : ''}
+${sign('Customer signature')}
+<div class="foot">Thank you for your payment.\n${esc(db.settings.storeName)}</div>`
 }
 
 // ─── Store credit slip ──────────────────────────────────────────────────────
@@ -145,16 +195,14 @@ export function creditSlipHTML(db: Database, slip: CreditSlip): string {
   const by = db.users.find((u) => u.id === slip.userId)
   const approver = slip.approvedBy ? db.users.find((u) => u.id === slip.approvedBy) : undefined
   return `
-${storeHead(db, 'STORE CREDIT', `<div class="muted small">${fmtDateTime(slip.createdAt)}</div>`)}
-<div class="grid">${customerBlock(c, 'Credit for')}
-<div class="box"><h2 style="margin-top:0">Reason</h2><div>${esc(slip.reason)}</div></div></div>
-<div class="kpis">
-<div><div class="l">${slip.amount >= 0 ? 'Credit added' : 'Credit removed'}</div><div class="v">${money(Math.abs(slip.amount))}</div></div>
-<div><div class="l">Credit before</div><div class="v">${money(slip.before)}</div></div>
-<div><div class="l">Store credit now</div><div class="v">${money(slip.after)}</div></div>
-</div>
-<div class="box" style="margin-top:12px">Store credit is spent in the store on any purchase or on an account payment. It is not paid out as money.</div>
-<div class="sign"><div>${esc(by?.name ?? '')}${approver && approver.id !== by?.id ? ` · approved by ${esc(approver.name)}` : ''}</div><div>Customer signature</div></div>
+${head(db, 'STORE CREDIT')}
+${row('Date', fmtDateTime(slip.createdAt))}${row('By', esc(by?.name ?? '—'))}${approver && approver.id !== by?.id ? row('Approved by', esc(approver.name)) : ''}
+${hr}${customerBlock(c, 'Credit for')}
+${sec('Reason')}<div>${esc(slip.reason)}</div>
+${hr2}${row(slip.amount >= 0 ? 'CREDIT ADDED' : 'CREDIT REMOVED', money(Math.abs(slip.amount)), 'xl')}${hr}
+${row('Credit before', money(slip.before))}${row('Store credit now', money(slip.after), 'lg')}
+${hr}<div class="sm">Store credit is spent in the store on any purchase or on an account payment. It is not paid out as money.</div>
+${sign('Customer signature')}
 <div class="foot">${esc(db.settings.storeName)}</div>`
 }
 
@@ -170,19 +218,51 @@ export function statementHTML(db: Database, customer: Customer): string {
   rows.sort((a, b) => a.at.localeCompare(b.at))
   let running = 0
   return `
-${storeHead(db, 'STATEMENT', `<div class="muted small">As of ${fmtDate(new Date().toISOString())}</div>${acct.overdueAmount > 0 ? '<div style="margin-top:6px"><span class="badge over">PAST DUE</span></div>' : ''}`)}
-<div class="grid">${customerBlock(customer, 'Account of')}
-<div class="box"><h2 style="margin-top:0">Summary</h2><div>Balance owed <span class="b" style="font-size:15px">${money(acct.balance)}</span></div>${acct.overdueAmount > 0 ? `<div class="b">Past due ${money(acct.overdueAmount)}</div>` : ''}${acct.nextDueAt ? `<div>Next payment ${money(acct.nextAmount)} on ${day(acct.nextDueAt)}</div>` : ''}<div>Store credit available ${money(customer.storeCredit)}</div></div></div>
-<h2>Open invoices</h2>
-${acct.open.length ? `<table><thead><tr><th>Invoice</th><th>Date</th><th>Item</th><th class="r">Total</th><th class="r">Paid</th><th class="r">Balance</th><th>Next due</th></tr></thead><tbody>
-${acct.open.map((i) => { const d = invoiceDue(i); return `<tr><td class="mono b">${esc(i.number)}</td><td>${fmtDate(i.createdAt)}</td><td>${i.items.map((x) => esc(x.description)).join(', ')}</td><td class="r">${money(i.total)}</td><td class="r">${money(i.paid)}</td><td class="r b">${money(i.balance)}</td><td>${d.next ? `${money(d.nextAmount)} · ${day(d.next.dueAt)}${d.overdueAmount > 0 ? ' (past due)' : ''}` : '—'}</td></tr>` }).join('')}
-</tbody></table>` : '<div class="muted">No open invoices. Nothing is owed.</div>'}
-<h2>Activity</h2>
-${rows.length ? `<table><thead><tr><th>Date</th><th>Document</th><th>Description</th><th class="r">Charge</th><th class="r">Payment</th><th class="r">Balance</th></tr></thead><tbody>
-${rows.map((r) => { running = round2(running + r.charge - r.payment); return `<tr><td>${fmtDate(r.at)}</td><td class="mono">${esc(r.doc)}</td><td>${esc(r.text)}</td><td class="r">${r.charge ? money(r.charge) : ''}</td><td class="r">${r.payment ? money(r.payment) : ''}</td><td class="r b">${money(running)}</td></tr>` }).join('')}
-</tbody></table>` : '<div class="muted">No invoices on this account yet.</div>'}
-${db.settings.invoiceTerms ? `<div class="terms">${esc(db.settings.invoiceTerms)}</div>` : ''}
-<div class="foot">${esc(db.settings.storeName)} · ${esc(db.settings.phone)}</div>`
+${head(db, 'STATEMENT', [`<div class="c sm">As of ${fmtDate(new Date().toISOString())}</div>`, acct.overdueAmount > 0 ? '<div class="c" style="margin-top:1mm"><span class="tag">PAST DUE</span></div>' : ''])}
+${customerBlock(customer, 'Account of')}
+${row('BALANCE OWED', money(acct.balance), 'xl')}
+${acct.overdueAmount > 0 ? row('Past due', money(acct.overdueAmount), 'b') : ''}${acct.nextDueAt ? row(`Next payment ${day(acct.nextDueAt)}`, money(acct.nextAmount)) : ''}${row('Store credit available', money(customer.storeCredit))}
+${hr}${sec('Open invoices')}
+${acct.open.length ? acct.open.map((i) => { const d = invoiceDue(i); return `<div class="item">${row(`<span class="mono b">${esc(i.number)}</span> ${shortDay(i.createdAt)}`, money(i.balance), 'b')}<div>${i.items.map((x) => esc(x.description)).join(', ')}</div><div class="sm">Total ${money(i.total)} · paid ${money(i.paid)}</div>${d.next ? `<div class="sm">Next ${money(d.nextAmount)} on ${day(d.next.dueAt)}${d.overdueAmount > 0 ? ' (past due)' : ''}</div>` : ''}</div>` }).join('') : '<div>No open invoices. Nothing is owed.</div>'}
+${hr}${sec('Activity')}
+${rows.length ? rows.map((r) => { running = round2(running + r.charge - r.payment); return `<div class="item">${row(`${shortDay(r.at)} <span class="mono">${esc(r.doc)}</span>`, r.charge ? money(r.charge) : `-${money(r.payment)}`)}<div class="sm">${esc(r.text)}</div>${row('<span class="sm">Balance</span>', `<span class="sm b">${money(running)}</span>`)}</div>` }).join('') : '<div>No invoices on this account yet.</div>'}
+${db.settings.invoiceTerms ? `${hr}<div class="sm pre">${esc(db.settings.invoiceTerms)}</div>` : ''}
+<div class="foot">${esc(db.settings.storeName)}${db.settings.phone ? ` · ${esc(db.settings.phone)}` : ''}</div>`
+}
+
+// ─── Repair ticket ──────────────────────────────────────────────────────────
+export function repairTicketHTML(db: Database, t: RepairTicket): string {
+  const c = db.customers.find((x) => x.id === t.customerId)
+  const tech = t.technicianId ? db.users.find((u) => u.id === t.technicianId) : undefined
+  return `
+${head(db, 'REPAIR TICKET', [`<div class="c mono xl">${esc(t.number)}</div>`, `<div class="c" style="margin-top:1mm"><span class="tag">${esc(titleCase(t.status).toUpperCase())}</span></div>`])}
+${row('Received', fmtDateTime(t.createdAt))}${row('Promised', t.promisedAt ? fmtDate(t.promisedAt) : '—')}${row('Technician', esc(tech?.name ?? 'Unassigned'))}
+${hr}${sec('Customer')}<div class="b" style="font-size:13px">${esc(c?.name ?? 'Walk-in')}</div>${c?.phone ? `<div>${esc(c.phone)}</div>` : ''}
+${hr}${sec('Device')}<div class="b">${esc(t.device)}</div>${t.imei ? `<div class="mono sm">IMEI ${esc(t.imei)}</div>` : ''}
+${hr}${sec('Reported issue')}<div>${esc(t.issue)}</div>
+${hr}${row('Estimate', money(t.estimate))}${row('Deposit paid', money(t.deposit))}
+${hr2}${row('BALANCE DUE', t.paid ? 'PAID' : money(Math.max(0, t.estimate - t.deposit)), 'lg')}
+${t.notes.length ? `${hr}${sec('Notes')}${t.notes.map((n) => `<div class="item"><div class="xs">${fmtDateTime(n.createdAt)}</div><div>${esc(n.text)}</div></div>`).join('')}` : ''}
+${sign('Customer signature')}
+<div class="foot">Please keep this ticket. Devices not collected within 60 days may be disposed of. Back up your device before the repair: data is not backed up by the store.</div>`
+}
+
+// ─── Purchase order ─────────────────────────────────────────────────────────
+export function purchaseOrderHTML(db: Database, po: PurchaseOrder): string {
+  const supplier = db.suppliers.find((s) => s.id === po.supplierId)
+  const creator = db.users.find((u) => u.id === po.userId)
+  const total = round2(po.lines.reduce((a, l) => a + l.qty * l.cost, 0))
+  const units = po.lines.reduce((a, l) => a + l.qty, 0)
+  return `
+${head(db, 'PURCHASE ORDER', [`<div class="c mono lg">${esc(po.number)}</div>`, `<div class="c" style="margin-top:1mm"><span class="tag">${esc(titleCase(po.status).toUpperCase())}</span></div>`])}
+${row('Date', fmtDate(po.createdAt))}${po.expectedAt ? row('Expected', day(po.expectedAt)) : ''}${po.receivedAt ? row('Received', fmtDate(po.receivedAt)) : ''}${row('Ordered by', esc(creator?.name ?? '—'))}
+${hr}${sec('Vendor')}<div class="b" style="font-size:13px">${esc(supplier?.name ?? '—')}</div>${supplier?.contactName ? `<div>${esc(supplier.contactName)}</div>` : ''}${supplier?.phone ? `<div>${esc(supplier.phone)}</div>` : ''}${supplier?.email ? `<div>${esc(supplier.email)}</div>` : ''}
+${hr}${sec('Items')}
+${po.lines.map((l) => { const p = db.products.find((x) => x.id === l.productId); return `<div class="item"><div class="b">${esc(p?.name ?? 'Product')}</div>${p?.sku ? `<div class="mono sm">${esc(p.sku)}</div>` : ''}${row(`${l.qty} x ${money(l.cost)}${l.received ? ` · received ${l.received}` : ''}`, money(round2(l.qty * l.cost)))}</div>` }).join('')}
+${hr}${row('Units', String(units))}
+${hr2}${row('TOTAL', money(total), 'lg')}
+${po.notes ? `${hr}${sec('Notes')}<div>${esc(po.notes)}</div>` : ''}
+<div class="foot">${esc(db.settings.storeName)}</div>`
 }
 
 // ─── Shift figures & end-of-shift report ────────────────────────────────────
@@ -211,7 +291,6 @@ export function shiftFigures(db: Database, shift: Shift): ShiftFigures {
   const byMethod = [...m.entries()].map(([method, v]) => ({ method, label: PAYMENT_LABELS[method] ?? method, sales: round2(v.sales), account: round2(v.account), total: round2(v.sales + v.account) })).sort((a, b) => b.total - a.total)
   return { cashRefunds, payIns, payOuts, invoiceCash, expectedCash, byMethod, taken: round2(byMethod.reduce((a, x) => a + x.total, 0)) }
 }
-
 export function shiftReportHTML(db: Database, shift: Shift): string {
   const reg = db.registers.find((r) => r.id === shift.registerId)
   const user = db.users.find((u) => u.id === shift.userId)
@@ -236,51 +315,39 @@ export function shiftReportHTML(db: Database, shift: Shift): string {
   const cname = (id?: string) => db.customers.find((c) => c.id === id)?.name ?? 'Walk-in'
   const credits = manualCredits(db, shift.id)
   const uname = (id?: string) => db.users.find((u) => u.id === id)?.name ?? ''
-  const line = (l: string, v: string, b = false) => `<tr${b ? ' class="b"' : ''}><td>${l}</td><td class="r">${v}</td></tr>`
+  const kind = (t: (typeof txs)[number]) => (t.status === 'voided' ? 'Voided' : t.type === 'refund' ? 'Return' : 'Sale')
   return `
-${storeHead(db, closed ? 'END OF DAY REPORT' : 'SHIFT REPORT (X)', `<div class="b" style="font-size:14px">${esc(reg?.name ?? shift.registerId)}</div><div class="muted small">Printed ${fmtDateTime(new Date().toISOString())}</div>`)}
-<div class="grid">
-<div class="box"><h2 style="margin-top:0">Shift</h2><div class="b" style="font-size:14px">${esc(user?.name ?? '—')}</div><div>Opened ${fmtDateTime(shift.openedAt)}</div><div>${closed ? `Closed ${fmtDateTime(shift.closedAt)}` : 'Still open'}</div></div>
-<div class="box"><h2 style="margin-top:0">Result</h2>${closed ? `<div>Cash counted <span class="b">${money(counted)}</span> · expected <span class="b">${money(expected)}</span></div><div class="b" style="font-size:15px">${Math.abs(diff) < 0.005 ? 'Drawer balanced' : diff > 0 ? `Over by ${money(diff)}` : `Short by ${money(Math.abs(diff))}`}</div>` : `<div>Expected cash in drawer <span class="b">${money(expected)}</span></div>`}${shift.notes ? `<div class="small muted">${esc(shift.notes)}</div>` : ''}</div>
-</div>
-<div class="kpis">
-<div><div class="l">Sales</div><div class="v">${money(gross)}</div><div class="small muted">${sales.length} transaction${sales.length === 1 ? '' : 's'}</div></div>
-<div><div class="l">Account payments</div><div class="v">${money(shift.invoicePayments ?? 0)}</div><div class="small muted">${shift.invoicePaymentsCount ?? 0} received</div></div>
-<div><div class="l">Returns to credit</div><div class="v">${money(refundTotal)}</div><div class="small muted">${refunds.length} return${refunds.length === 1 ? '' : 's'}</div></div>
-<div><div class="l">Money taken in</div><div class="v">${money(f.taken)}</div><div class="small muted">all methods</div></div>
-</div>
-<div class="two">
-<div><h2>Sales summary</h2><table><tbody>
-${line('Sales (incl. tax)', money(gross), true)}${line(`${esc(db.settings.taxName)} collected`, money(tax))}${line('Net of tax', money(round2(gross - tax)))}${line('Discounts given', money(discounts))}${line('Voided sales', String(voids.length))}${line('Returns (credited to customers)', money(refundTotal))}${line('New invoices on account', `${newInvoices.length} · ${money(round2(newInvoices.reduce((a, i) => a + i.total, 0)))}`)}
-</tbody></table></div>
-<div><h2>Money received by method</h2><table><thead><tr><th>Method</th><th class="r">Sales</th><th class="r">Account</th><th class="r">Total</th></tr></thead><tbody>
-${f.byMethod.length ? f.byMethod.map((x) => `<tr><td>${esc(x.label)}</td><td class="r">${money(x.sales)}</td><td class="r">${money(x.account)}</td><td class="r b">${money(x.total)}</td></tr>`).join('') : '<tr><td colspan="4" class="muted">No payments taken</td></tr>'}
-</tbody></table></div>
-</div>
-<div class="two">
-<div><h2>Cash drawer</h2><table><tbody>
-${line('Opening float', money(shift.openingFloat))}${line('Cash sales', money(shift.cashSales))}${line('Cash account payments', money(f.invoiceCash))}${f.cashRefunds ? line('Cash refunds', money(f.cashRefunds)) : ''}${line('Paid in', money(f.payIns))}${line('Paid out', `-${money(f.payOuts)}`)}${line('Expected in drawer', money(expected), true)}${closed ? line('Counted', money(counted), true) + line('Difference', `${diff > 0 ? '+' : ''}${money(diff)}`, true) : ''}
-</tbody></table></div>
-<div><h2>Cash count by denomination</h2>${den ? `<table><thead><tr><th>Denomination</th><th class="c">Count</th><th class="r">Amount</th></tr></thead><tbody>
-${CASH_DENOMINATIONS.filter((d) => (den[String(d)] ?? 0) > 0).map((d) => `<tr><td>${money(d)}</td><td class="c">${den[String(d)]}</td><td class="r">${money(round2(d * (den[String(d)] ?? 0)))}</td></tr>`).join('') || '<tr><td colspan="3" class="muted">Nothing counted</td></tr>'}
-<tr class="b"><td>Total counted</td><td></td><td class="r">${money(counted)}</td></tr></tbody></table>` : `<div class="muted">${closed ? 'Closed with a total only (no denominations entered).' : 'Counted when the shift is closed.'}</div>`}</div>
-</div>
-${shift.cashMovements.length ? `<h2>Cash movements</h2><table><thead><tr><th>Time</th><th>Type</th><th>Reason</th><th class="r">Amount</th></tr></thead><tbody>
-${shift.cashMovements.map((m) => `<tr><td>${fmtTime(m.createdAt)}</td><td>${m.type === 'in' ? 'Paid in' : 'Paid out'}</td><td>${esc(m.reason)}</td><td class="r">${m.type === 'in' ? '' : '-'}${money(m.amount)}</td></tr>`).join('')}
-</tbody></table>` : ''}
-${acctPays.length ? `<h2>Account payments received</h2><table><thead><tr><th>Time</th><th>Receipt</th><th>Customer</th><th>Invoice</th><th>Method</th><th class="r">Amount</th></tr></thead><tbody>
-${acctPays.map(({ i, p }) => `<tr><td>${fmtTime(p.createdAt)}</td><td class="mono">${esc(p.number)}</td><td>${esc(cname(i.customerId))}</td><td class="mono">${esc(i.number)}</td><td>${esc(PAYMENT_LABELS[p.method] ?? p.method)}${p.kind === 'down' ? ' (down)' : ''}</td><td class="r">${money(p.amount)}</td></tr>`).join('')}
-</tbody></table>` : ''}
-${credits.length ? `<h2>Store credit added by hand</h2><table><thead><tr><th>Time</th><th>Customer</th><th>Reason</th><th>Approved by</th><th class="r">Amount</th></tr></thead><tbody>
-${credits.map((x) => `<tr><td>${fmtTime(x.createdAt)}</td><td>${esc(cname(x.customerId))}</td><td>${esc(x.reason)}</td><td>${esc(uname(x.approvedBy) || uname(x.userId))}</td><td class="r">${x.amount < 0 ? '-' : ''}${money(Math.abs(x.amount))}</td></tr>`).join('')}
-<tr class="b"><td colspan="4">Total</td><td class="r">${money(round2(credits.reduce((a, x) => a + x.amount, 0)))}</td></tr></tbody></table>` : ''}
-${items.size ? `<h2>Items sold</h2><table><thead><tr><th>Item</th><th class="c">Qty</th><th class="r">Amount</th></tr></thead><tbody>
-${[...items.values()].sort((a, b) => b.total - a.total).map((x) => `<tr><td>${esc(x.name)}</td><td class="c">${x.qty}</td><td class="r">${money(x.total)}</td></tr>`).join('')}
-</tbody></table>` : ''}
-<h2>Transactions</h2>
-${txs.length ? `<table><thead><tr><th>Time</th><th>Number</th><th>Type</th><th>Customer</th><th>Paid by</th><th class="r">Total</th></tr></thead><tbody>
-${txs.map((t) => `<tr><td>${fmtTime(t.createdAt)}</td><td class="mono">${esc(t.number)}</td><td>${t.status === 'voided' ? 'Voided sale' : t.type === 'refund' ? 'Return' : 'Sale'}</td><td>${esc(cname(t.customerId))}</td><td>${t.payments.map((p) => esc(PAYMENT_LABELS[p.method] ?? p.method)).join(' + ')}</td><td class="r">${money(t.total)}</td></tr>`).join('')}
-</tbody></table>` : '<div class="muted">No transactions on this shift.</div>'}
-<div class="sign"><div>Employee: ${esc(user?.name ?? '')}</div><div>Manager</div></div>
-<div class="foot">${esc(db.settings.storeName)} · ${esc(reg?.name ?? '')} · ${closed ? fmtDateTime(shift.closedAt) : 'open shift'}</div>`
+${head(db, closed ? 'END OF DAY REPORT' : 'SHIFT REPORT (X)', [`<div class="c lg">${esc(reg?.name ?? shift.registerId)}</div>`])}
+${row('Employee', esc(user?.name ?? '—'), 'b')}${row('Opened', fmtDateTime(shift.openedAt))}${row('Closed', closed ? fmtDateTime(shift.closedAt) : 'Still open')}${row('Printed', fmtDateTime(new Date().toISOString()))}
+${hr2}
+${closed ? `${row('Cash counted', money(counted))}${row('Cash expected', money(expected))}<div class="c xl" style="margin:1mm 0">${Math.abs(diff) < 0.005 ? 'DRAWER BALANCED' : diff > 0 ? `OVER BY ${money(diff)}` : `SHORT BY ${money(Math.abs(diff))}`}</div>` : row('Expected cash in drawer', money(expected), 'lg')}
+${shift.notes ? `<div class="sm">${esc(shift.notes)}</div>` : ''}
+${hr2}${sec('Totals')}
+${row(`Sales (${sales.length})`, money(gross), 'lg')}${row(`Account payments (${shift.invoicePaymentsCount ?? 0})`, money(shift.invoicePayments ?? 0), 'b')}${row(`Returns to credit (${refunds.length})`, money(refundTotal))}${row('Money taken in', money(f.taken), 'lg')}
+${hr}${sec('Sales summary')}
+${row('Sales (incl. tax)', money(gross), 'b')}${row(`${esc(db.settings.taxName)} collected`, money(tax))}${row('Net of tax', money(round2(gross - tax)))}${row('Discounts given', money(discounts))}${row('Voided sales', String(voids.length))}${row('Returns (credited)', money(refundTotal))}${row(`New invoices (${newInvoices.length})`, money(round2(newInvoices.reduce((a, i) => a + i.total, 0))))}
+${hr}${sec('Money received by method')}
+${f.byMethod.length ? `<table><thead><tr><th>Method</th><th class="r">Sales</th><th class="r">Account</th><th class="r">Total</th></tr></thead><tbody>
+${f.byMethod.map((x) => `<tr class="sm"><td>${esc(x.label)}</td><td class="r">${money(x.sales)}</td><td class="r">${money(x.account)}</td><td class="r b">${money(x.total)}</td></tr>`).join('')}
+</tbody></table>` : '<div>No payments taken</div>'}
+${hr}${sec('Cash drawer')}
+${row('Opening float', money(shift.openingFloat))}${row('Cash sales', money(shift.cashSales))}${row('Cash account payments', money(f.invoiceCash))}${f.cashRefunds ? row('Cash refunds', money(f.cashRefunds)) : ''}${row('Paid in', money(f.payIns))}${row('Paid out', `-${money(f.payOuts)}`)}${row('Expected in drawer', money(expected), 'b')}${closed ? row('Counted', money(counted), 'b') + row('Difference', `${diff > 0 ? '+' : ''}${money(diff)}`, 'b') : ''}
+${hr}${sec('Cash count by denomination')}
+${den ? `<table><tbody>
+${CASH_DENOMINATIONS.filter((d) => (den[String(d)] ?? 0) > 0).map((d) => `<tr><td>${money(d)}</td><td class="c">x ${den[String(d)]}</td><td class="r">${money(round2(d * (den[String(d)] ?? 0)))}</td></tr>`).join('') || '<tr><td colspan="3">Nothing counted</td></tr>'}
+</tbody></table>${hr2}${row('Total counted', money(counted), 'lg')}` : `<div>${closed ? 'Closed with a total only (no denominations entered).' : 'Counted when the shift is closed.'}</div>`}
+${shift.cashMovements.length ? `${hr}${sec('Cash movements')}
+${shift.cashMovements.map((m) => `<div class="item">${row(`${fmtTime(m.createdAt)} ${m.type === 'in' ? 'Paid in' : 'Paid out'}`, `${m.type === 'in' ? '' : '-'}${money(m.amount)}`)}<div class="sm">${esc(m.reason)}</div></div>`).join('')}` : ''}
+${acctPays.length ? `${hr}${sec('Account payments received')}
+${acctPays.map(({ i, p }) => `<div class="item">${row(`${fmtTime(p.createdAt)} <span class="mono">${esc(p.number)}</span>`, money(p.amount), 'b')}<div class="sm">${esc(cname(i.customerId))}</div><div class="sm"><span class="mono">${esc(i.number)}</span> · ${esc(PAYMENT_LABELS[p.method] ?? p.method)}${p.kind === 'down' ? ' (down)' : ''}</div></div>`).join('')}` : ''}
+${credits.length ? `${hr}${sec('Store credit added by hand')}
+${credits.map((x) => `<div class="item">${row(`${fmtTime(x.createdAt)} ${esc(cname(x.customerId))}`, `${x.amount < 0 ? '-' : ''}${money(Math.abs(x.amount))}`, 'b wrap')}<div class="sm">${esc(x.reason)}</div><div class="sm">Approved by ${esc(uname(x.approvedBy) || uname(x.userId))}</div></div>`).join('')}
+${row('Total', money(round2(credits.reduce((a, x) => a + x.amount, 0))), 'b')}` : ''}
+${items.size ? `${hr}${sec('Items sold')}
+${[...items.values()].sort((a, b) => b.total - a.total).map((x) => `<div class="item"><div>${esc(x.name)}</div>${row(`x ${x.qty}`, money(x.total))}</div>`).join('')}` : ''}
+${hr}${sec('Transactions')}
+${txs.length ? txs.map((t) => `<div class="item">${row(`${fmtTime(t.createdAt)} <span class="mono">${esc(t.number)}</span>`, money(t.total), t.status === 'voided' ? '' : 'b')}<div class="sm">${kind(t)} · ${esc(cname(t.customerId))}${t.payments.length ? ` · ${t.payments.map((p) => esc(PAYMENT_LABELS[p.method] ?? p.method)).join(' + ')}` : ''}</div></div>`).join('') : '<div>No transactions on this shift.</div>'}
+${sign(`Employee: ${esc(user?.name ?? '')}`)}
+${sign('Manager')}
+<div class="foot">${esc(db.settings.storeName)} · ${esc(reg?.name ?? '')}\n${closed ? fmtDateTime(shift.closedAt) : 'open shift'}</div>`
 }

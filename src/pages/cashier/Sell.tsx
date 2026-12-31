@@ -707,7 +707,7 @@ function PaymentModal({ cart, totals, customer, registerId, approvedBy, discount
     if (!res.ok || !res.transaction) { toast.error(res.message ?? 'Checkout failed'); beep(220, 200); return }
     setResult(res.transaction)
     beep(1320, 120)
-    if (settings.autoPrintReceipt) window.setTimeout(printReceipt, 400)
+    if (settings.autoPrintReceipt) { const sold = res.transaction; window.setTimeout(() => printReceipt(sold), 400) }
   }
 
   useEffect(() => {

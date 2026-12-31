@@ -4,6 +4,7 @@ import { Wrench, PackageCheck, Hourglass, Coins, Plus, LayoutGrid, List, Printer
 import { useDB } from '@/store/db'
 import { useAdminUser } from '@/store/session'
 import { Avatar, Badge, Card, DataTable, Drawer, EmptyState, Field, Input, KV, Modal, PageHeader, SearchInput, Segmented, Select, StatCard, Textarea, confirm, statusTone, toast, type Column } from '@/components/ui'
+import { openPrint, repairTicketHTML } from '@/lib/print'
 import { ago, cx, fmtDate, fmtDateTime, money, titleCase } from '@/lib/utils'
 import type { Customer, RepairStatus, RepairTicket } from '@/lib/types'
 
@@ -186,7 +187,7 @@ export default function Repairs() {
           setDetailId(null)
           toast.success('Ticket deleted')
         }}
-        onPrint={() => { if (detail) printTicket(detail, customerOf(detail.customerId), techOf(detail.technicianId), db.settings.storeName, db.settings.phone) }}
+        onPrint={() => { if (detail && !openPrint(`Repair ${detail.number}`, repairTicketHTML(db, detail))) toast.error('Popup blocked — allow popups for this site to print') }}
       />
     </div>
   )
@@ -426,21 +427,3 @@ function TicketDetailDrawer({ ticket, onClose, customer, staff, users, onSave, o
   )
 }
 
-function printTicket(t: RepairTicket, customer: Customer | undefined, tech: { name: string } | undefined, storeName: string, storePhone: string) {
-  const w = window.open('', '_blank', 'width=460,height=720')
-  if (!w) { toast.error('Pop-up blocked — allow pop-ups to print'); return }
-  const row = (k: string, v: string) => `<tr><td style="color:#64748b;padding:3px 8px 3px 0">${k}</td><td style="font-weight:600">${v}</td></tr>`
-  const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;')
-  w.document.write(`<!doctype html><html><head><title>${t.number}</title><style>body{font-family:Inter,system-ui,sans-serif;font-size:13px;color:#0f172a;padding:24px;max-width:400px;margin:0 auto}h1{font-size:18px;margin:0}h2{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:#64748b;margin:18px 0 6px}table{border-collapse:collapse}.hd{display:flex;justify-content:space-between;align-items:center;border-bottom:2px solid #0f172a;padding-bottom:10px}.box{border:1px dashed #94a3b8;border-radius:8px;padding:10px;margin-top:6px}.foot{margin-top:24px;font-size:11px;color:#64748b;border-top:1px solid #cbd5e1;padding-top:10px}</style></head><body>
-<div class="hd"><div><h1>${esc(storeName)}</h1><div style="color:#64748b;font-size:11px">Repair desk · ${esc(storePhone)}</div></div><div style="text-align:right"><div style="font-size:20px;font-weight:700">${t.number}</div><div style="font-size:11px;color:#64748b">${fmtDateTime(t.createdAt)}</div></div></div>
-<h2>Customer</h2><table>${row('Name', esc(customer?.name ?? 'Walk-in'))}${row('Phone', esc(customer?.phone ?? '—'))}</table>
-<h2>Device</h2><table>${row('Device', esc(t.device))}${row('IMEI', esc(t.imei ?? '—'))}${row('Technician', esc(tech?.name ?? 'Unassigned'))}${row('Promised', t.promisedAt ? fmtDate(t.promisedAt) : '—')}${row('Status', titleCase(t.status))}</table>
-<h2>Reported issue</h2><div class="box">${esc(t.issue)}</div>
-<h2>Charges</h2><table>${row('Estimate', money(t.estimate))}${row('Deposit paid', money(t.deposit))}${row('Balance due', t.paid ? 'PAID' : money(Math.max(0, t.estimate - t.deposit)))}</table>
-${t.notes.length ? `<h2>Notes</h2>${t.notes.map((n) => `<div style="margin-bottom:6px"><span style="color:#64748b;font-size:11px">${fmtDateTime(n.createdAt)}</span><br>${esc(n.text)}</div>`).join('')}` : ''}
-<div class="foot">Please keep this ticket. Devices not collected within 60 days may be disposed of. Data is not backed up — please ensure your device is backed up before repair.</div>
-</body></html>`)
-  w.document.close()
-  w.focus()
-  setTimeout(() => w.print(), 250)
-}

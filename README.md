@@ -20,6 +20,7 @@ Open the two screens in separate browser tabs or windows. Every change made in o
 - **Moving from Lightspeed.** Admin → Import from Lightspeed reads the item, customer and vendor exports (CSV or Excel, R-Series and X-Series), matches the columns, shows the totals to check, and imports products, stock, customers, balances owed, store credit and vendors. Files of 1,000 rows from the same export are reviewed as one list. The same page has the opening day checklist. A label on every screen says whether the data is saved to the cloud database or (demo site) in this browser only.
 - **Store credit by hand.** For a return with no sale to refund, the register adds store credit to the customer after a manager or the owner approves with their PIN. Logged, printable, and listed on the end of day report.
 - **Invoices and accounts.** Phones and tablets can be sold on payments (bi-weekly by default, also weekly or monthly). The Customers & Invoices screen creates the invoice, prints it, takes payments, prints a receipt for each payment and prints account statements. Payments taken at a register are counted in that register's shift and cash drawer.
+- **80 mm receipt printer for everything at the register.** Sale receipts, invoices, payment receipts, store credit slips, statements, repair tickets, purchase orders and the shift / end-of-day reports are laid out for an 80 mm roll, black on white, cut once at the end. Only Admin → Reports prints on letter paper.
 
 ## Demo accounts
 

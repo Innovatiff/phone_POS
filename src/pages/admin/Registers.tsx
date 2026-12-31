@@ -4,6 +4,7 @@ import { Monitor, Plus, Pencil, ExternalLink, Power, Download, Clock, Banknote, 
 import { useDB } from '@/store/db'
 import { useAdminUser, hasPerm } from '@/store/session'
 import { Avatar, Badge, Card, DataTable, Drawer, EmptyState, Field, Input, KV, PageHeader, Select, StatCard, Toggle, confirm, statusTone, toast, type Column } from '@/components/ui'
+import { openPrint, shiftReportHTML } from '@/lib/print'
 import { ago, cx, downloadFile, fmtDateTime, fmtTime, money, round2, toCSV, AVATAR_COLORS, titleCase } from '@/lib/utils'
 import type { Register, Shift } from '@/lib/types'
 
@@ -215,7 +216,7 @@ function ZReportDrawer({ shift, onClose }: { shift?: Shift; onClose: () => void 
   const byMethod: Record<string, number> = {}
   txs.forEach((t) => { if (t.status === 'voided') return; t.payments.forEach((p) => { byMethod[p.method] = round2((byMethod[p.method] ?? 0) + p.amount) }) })
   const voided = txs.filter((t) => t.status === 'voided')
-  const print = () => window.print()
+  const print = () => { if (!openPrint(`${shift.status === 'closed' ? 'End of day report' : 'Shift report'} · ${reg?.name ?? ''}`, shiftReportHTML(db, shift))) toast.error('Popup blocked — allow popups for this site to print') }
   return (
     <Drawer open onClose={onClose} width="max-w-2xl" title={<span className="inline-flex items-center gap-2">Z-Report · {reg?.name} <Badge tone={statusTone(shift.status)} dot>{titleCase(shift.status)}</Badge></span>} footer={<>
       <button className="btn-secondary" onClick={print}><Printer size={15} /> Print</button>

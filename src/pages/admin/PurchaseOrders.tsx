@@ -6,6 +6,7 @@ import { useAdminUser } from '@/store/session'
 import type { PurchaseOrder, POLine, POStatus, Product, ID } from '@/lib/types'
 import { money, cx, fmtDate, fmtDateTime, ago, round2, uid } from '@/lib/utils'
 import { PageHeader, StatCard, Badge, statusTone, Tabs, DataTable, Drawer, Modal, Field, Input, Select, Textarea, ProgressBar, confirm, toast, EmptyState, KV, type Column } from '@/components/ui'
+import { openPrint, purchaseOrderHTML } from '@/lib/print'
 
 type TabKey = 'all' | POStatus
 const STATUS_LABEL: Record<POStatus, string> = { draft: 'Draft', ordered: 'Ordered', partial: 'Partially received', received: 'Received', cancelled: 'Cancelled' }
@@ -238,7 +239,7 @@ function PODetail({ po, onClose, onEdit, onReceive, onOrder, onCancel, onDelete 
   return (
     <Drawer open onClose={onClose} title={<span className="inline-flex items-center gap-2">{po.number} <Badge tone={statusTone(po.status)} dot>{STATUS_LABEL[po.status]}</Badge></span>} width="max-w-3xl"
       footer={<>
-        <button className="btn-ghost mr-auto" onClick={() => window.print()}><Printer size={14} /> Print</button>
+        <button className="btn-ghost mr-auto" onClick={() => { if (!openPrint(`Purchase order ${po.number}`, purchaseOrderHTML(db, po))) toast.error('Popup blocked — allow popups for this site to print') }}><Printer size={14} /> Print</button>
         {po.status === 'draft' && <button className="btn-ghost text-red-600 hover:bg-red-50" onClick={() => onDelete(po)}><Trash2 size={14} /> Delete</button>}
         {canCancel && <button className="btn-secondary" onClick={() => onCancel(po)}><Ban size={14} /> Cancel order</button>}
         {po.status === 'draft' && <button className="btn-secondary" onClick={() => onEdit(po)}><Pencil size={14} /> Edit</button>}

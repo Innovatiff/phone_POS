@@ -3,8 +3,10 @@ import type { Transaction } from '@/lib/types'
 import { useDB } from '@/store/db'
 import { fmtDateTime, money } from '@/lib/utils'
 import { PAYMENT_LABELS } from '@/lib/pos'
+import { openPrint, saleReceiptHTML } from '@/lib/print'
+import { toast } from '@/components/ui'
 
-/** Printable thermal-style receipt. Wrap in a container; use `printReceipt()` to open print dialog. */
+/** On-screen preview of the sale receipt. `printReceipt()` prints it on the 80 mm receipt printer. */
 export function Receipt({ tx, compact }: { tx: Transaction; compact?: boolean }) {
   const db = useDB((s) => s.db)
   const s = db.settings
@@ -14,7 +16,7 @@ export function Receipt({ tx, compact }: { tx: Transaction; compact?: boolean })
   const orig = tx.refundOf ? db.transactions.find((t) => t.id === tx.refundOf) : undefined
   const tendered = tx.payments.reduce((a, p) => a + (p.tendered ?? p.amount), 0)
   return (
-    <div id="receipt" className={`bg-white text-slate-900 font-mono text-[12px] leading-relaxed mx-auto ${compact ? 'w-[300px]' : 'w-[340px]'} p-5 border border-dashed border-slate-300 rounded-lg`}>
+    <div id="receipt" data-tx={tx.id} className={`bg-white text-slate-900 font-mono text-[12px] leading-relaxed mx-auto ${compact ? 'w-[300px]' : 'w-[340px]'} p-5 border border-dashed border-slate-300 rounded-lg`}>
       <div className="text-center">
         <div className="text-lg font-bold tracking-wide">{s.storeName.toUpperCase()}</div>
         <div className="text-[11px] text-slate-600">{s.address}</div>
@@ -65,13 +67,14 @@ export function Receipt({ tx, compact }: { tx: Transaction; compact?: boolean })
   )
 }
 
-export function printReceipt() {
-  const el = document.getElementById('receipt')
-  if (!el) return
-  const w = window.open('', '_blank', 'width=420,height=700')
-  if (!w) return
-  w.document.write(`<!doctype html><html><head><title>Receipt</title><style>body{font-family:ui-monospace,Menlo,monospace;font-size:12px;margin:0;padding:12px;color:#0f172a}.flex{display:flex}.justify-between{justify-content:space-between}.text-center{text-align:center}.font-bold{font-weight:700}.text-lg{font-size:16px}.text-base{font-size:14px}.mt-1{margin-top:4px}.mt-2{margin-top:8px}.mt-3{margin-top:12px}.mb-1\\.5{margin-bottom:6px}.my-3{margin:12px 0}.border-t{border-top:1px dashed #cbd5e1}.text-slate-600,.text-slate-500,.text-slate-400{color:#64748b}.text-red-600{color:#dc2626}.gap-2{gap:8px}.flex-1{flex:1}.text-\\[11px\\]{font-size:11px}</style></head><body>${el.innerHTML}</body></html>`)
-  w.document.close()
-  w.focus()
-  setTimeout(() => { w.print() }, 250)
+/** Prints the sale receipt on the 80 mm receipt printer. Without a transaction it prints the one shown on screen. */
+export function printReceipt(tx?: Transaction | unknown) {
+  const db = useDB.getState().db
+  let t = tx && typeof tx === 'object' && 'lines' in (tx as object) ? (tx as Transaction) : undefined
+  if (!t) {
+    const id = document.getElementById('receipt')?.getAttribute('data-tx')
+    t = db.transactions.find((x) => x.id === id)
+  }
+  if (!t) return
+  if (!openPrint(`Receipt ${t.number}`, saleReceiptHTML(db, t))) toast.error('Popup blocked — allow popups for this site to print')
 }
