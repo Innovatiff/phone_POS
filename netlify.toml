@@ -2,6 +2,14 @@
   command = "npm run build"
   publish = "dist"
 
+# The Firebase web settings are public by design: they are built into the page that every
+# browser downloads, and the Firestore security rules are what protect the data. When they
+# are saved in Netlify as "secret" values, its secrets scan stops the deploy because it finds
+# them in the built site (and finds the store id "main" in ordinary words of the code).
+# This tells the scan to leave these seven settings alone; it still checks everything else.
+[build.environment]
+  SECRETS_SCAN_OMIT_KEYS = "VITE_FIREBASE_API_KEY,VITE_FIREBASE_AUTH_DOMAIN,VITE_FIREBASE_PROJECT_ID,VITE_FIREBASE_STORAGE_BUCKET,VITE_FIREBASE_MESSAGING_SENDER_ID,VITE_FIREBASE_APP_ID,VITE_STORE_ID"
+
 [[redirects]]
   from = "/*"
   to = "/index.html"
