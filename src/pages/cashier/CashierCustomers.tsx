@@ -8,14 +8,14 @@ import {
 import type { Customer, Invoice, InvoicePayment } from '@/lib/types'
 import { useDB, useOpenShift } from '@/store/db'
 import { hasPerm, useCashierUser, useSession } from '@/store/session'
-import { Avatar, Badge, Card, DataTable, EmptyState, PageHeader, Segmented, StatCard, Tabs, type Column } from '@/components/ui'
+import { Avatar, Badge, Card, DataTable, EmptyState, Field, Input, Modal, PageHeader, Segmented, StatCard, Tabs, Textarea, Toggle, toast, type Column } from '@/components/ui'
 import { PAYMENT_LABELS } from '@/lib/pos'
 import { FREQUENCY_LABELS, NO_ACCOUNT, accountMap, invoiceDue, invoiceState, isoDay, type AccountSummary } from '@/lib/invoices'
 import { cx, fmtDate, fmtDateTime, money } from '@/lib/utils'
 import {
-  CustomerFormModal, InvoiceDrawer, InvoiceFormModal, InvoiceStateBadge, PaymentModal, PlaceLine, dayLabel, printInvoice, printPayment, printStatement, useAccountTotals, type Actor,
+  CustomerFormModal, InvoiceDrawer, InvoiceFormModal, InvoiceStateBadge, PaymentModal, PlaceLine, dayLabel, printCreditSlip, printInvoice, printPayment, printStatement, useAccountTotals, type Actor,
 } from '@/components/invoicing'
-import { requestManagerPin } from './shared'
+import { requestManagerOnlyPin, requestManagerPin } from './shared'
 
 type Tab = 'customers' | 'invoices' | 'payments' | 'due'
 type CFilter = 'all' | 'owing' | 'overdue' | 'credit'
@@ -45,6 +45,7 @@ export default function CashierCustomers() {
   const [invoiceFor, setInvoiceFor] = useState<string | undefined>() // customer id, '' = choose in the form
   const [payFor, setPayFor] = useState<{ customerId?: string; invoiceId?: string } | undefined>()
   const [docId, setDocId] = useState<string | undefined>()
+  const [creditFor, setCreditFor] = useState<string | undefined>()
 
   const today = isoDay()
   const accounts = useMemo(() => accountMap(db.invoices, today), [db.invoices, today])
@@ -182,7 +183,7 @@ export default function CashierCustomers() {
 
           {selected ? (
             <AccountPanel customer={selected} account={accounts.get(selected.id) ?? NO_ACCOUNT} onEdit={() => setEditing(selected)} onSell={() => startSale(selected)} onInvoice={() => setInvoiceFor(selected.id)}
-              onPay={(invoiceId) => setPayFor({ customerId: selected.id, invoiceId })} onOpen={setDocId} />
+              onPay={(invoiceId) => setPayFor({ customerId: selected.id, invoiceId })} onOpen={setDocId} onCredit={() => setCreditFor(selected.id)} />
           ) : (
             <Card><EmptyState icon={<FileText size={22} />} title="Select a customer" description="Their account opens here: what they owe, when the next payment is due, store credit, invoices and payment receipts." action={<div className="flex gap-2 justify-center"><button className="btn-secondary" onClick={() => setEditing({})}><UserPlus size={15} /> New customer</button><button className="btn-primary" onClick={() => setInvoiceFor('')}><FilePlus2 size={15} /> New invoice</button></div>} /></Card>
           )}
@@ -227,15 +228,55 @@ export default function CashierCustomers() {
 
       <CustomerFormModal value={editing} userId={user.id} allowPlan onClose={() => setEditing(undefined)} onSaved={(c, plan) => { setEditing(undefined); setQ(''); setCFilter('all'); openCustomer(c.id); if (plan) setInvoiceFor(c.id) }} />
       <InvoiceFormModal open={invoiceFor !== undefined} customerId={invoiceFor || undefined} actor={actor} onClose={() => setInvoiceFor(undefined)} onCreated={(inv) => { setInvoiceFor(undefined); openCustomer(inv.customerId) }} />
+      {creditFor && customerById.get(creditFor) && <StoreCreditModal customer={customerById.get(creditFor)!} userId={user.id} registerId={registerId} shiftId={shift?.id} onClose={() => setCreditFor(undefined)} />}
       <PaymentModal open={!!payFor} customerId={payFor?.customerId} invoiceId={payFor?.invoiceId} actor={actor} onClose={() => setPayFor(undefined)} onPaid={(inv) => { setPayFor(undefined); if (tab === 'customers' || tab === 'due') openCustomer(inv.customerId) }} />
       <InvoiceDrawer invoiceId={docId} actor={actor} onClose={() => setDocId(undefined)} onPay={(inv) => { setDocId(undefined); setPayFor({ invoiceId: inv.id }) }} authorizeVoid={authorizeVoid} />
     </div>
   )
 }
 
+// ─── Store credit added by hand ─────────────────────────────────────────────
+// For a return that has no sale to refund in this system (bought before the switch, no receipt, goodwill).
+// A manager or the owner approves every one with their own PIN; it is logged and listed on the day report.
+function StoreCreditModal({ customer, userId, registerId, shiftId, onClose }: { customer: Customer; userId: string; registerId: string; shiftId?: string; onClose: () => void }) {
+  const adjustStoreCredit = useDB((s) => s.adjustStoreCredit)
+  const [amount, setAmount] = useState('')
+  const [reason, setReason] = useState('')
+  const [slip, setSlip] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const value = Math.round((Number(amount) || 0) * 100) / 100
+  const submit = async () => {
+    if (value <= 0) { toast.error('Enter an amount greater than zero'); return }
+    if (!reason.trim()) { toast.error('A reason is required'); return }
+    setBusy(true)
+    const manager = await requestManagerOnlyPin('Store credit approval', `Add ${money(value)} store credit for ${customer.name}`)
+    if (!manager) { setBusy(false); return }
+    const before = customer.storeCredit
+    const res = adjustStoreCredit(customer.id, value, reason.trim(), userId, { approvedBy: manager.id, registerId, shiftId })
+    setBusy(false)
+    if (!res.ok) { toast.error(res.message ?? 'Store credit was not added'); return }
+    toast.success(`${money(value)} store credit added for ${customer.name} · approved by ${manager.name}`)
+    if (slip) printCreditSlip({ customerId: customer.id, amount: value, before, after: res.balance ?? before + value, reason: reason.trim(), userId, approvedBy: manager.id, createdAt: new Date().toISOString() })
+    onClose()
+  }
+  return (
+    <Modal open onClose={onClose} size="sm" title="Add store credit" subtitle={`${customer.name} · has ${money(customer.storeCredit)} now`}
+      footer={<><button className="btn-secondary" onClick={onClose}>Cancel</button><button className="btn-success" disabled={busy || value <= 0} onClick={submit}><Wallet size={15} /> Add {money(value)}</button></>}>
+      <div className="flex flex-col gap-3 pb-2">
+        <Field label="Amount" required><Input type="number" min={0} step="0.01" inputMode="decimal" autoFocus value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0.00" className="h-11 text-lg font-semibold" aria-label="Store credit amount" /></Field>
+        <div className="flex gap-2 flex-wrap">{[10, 20, 50, 100].map((v) => <button key={v} className="btn-secondary !py-1 !px-2.5 text-xs" onClick={() => setAmount(String(v))}>{money(v)}</button>)}</div>
+        <Field label="Reason" required><Textarea value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Returned a phone bought before the new system, no receipt, goodwill…" className="min-h-[64px]" aria-label="Reason for the store credit" /></Field>
+        {value > 0 && <div className="text-sm rounded-lg bg-emerald-50 text-emerald-800 px-3 py-2">Store credit after: <b>{money(customer.storeCredit + value)}</b></div>}
+        <Toggle checked={slip} onChange={setSlip} label={<span className="text-sm">Print a slip for the customer</span>} />
+        <div className="text-xs text-amber-700 bg-amber-50 rounded-lg px-3 py-2">A manager or the owner enters their PIN to approve. It is saved in the activity log and printed on the end of day report.</div>
+      </div>
+    </Modal>
+  )
+}
+
 // ─── One customer's account ─────────────────────────────────────────────────
-function AccountPanel({ customer, account, onEdit, onSell, onInvoice, onPay, onOpen }: {
-  customer: Customer; account: AccountSummary; onEdit: () => void; onSell: () => void; onInvoice: () => void; onPay: (invoiceId?: string) => void; onOpen: (invoiceId: string) => void
+function AccountPanel({ customer, account, onEdit, onSell, onInvoice, onPay, onOpen, onCredit }: {
+  customer: Customer; account: AccountSummary; onEdit: () => void; onSell: () => void; onInvoice: () => void; onPay: (invoiceId?: string) => void; onOpen: (invoiceId: string) => void; onCredit: () => void
 }) {
   const db = useDB((s) => s.db)
   const [section, setSection] = useState<'payments' | 'closed' | 'purchases'>('payments')
@@ -270,13 +311,14 @@ function AccountPanel({ customer, account, onEdit, onSell, onInvoice, onPay, onO
         <div className="grid grid-cols-2 xl:grid-cols-4 gap-3 mt-5">
           <Tile label="Balance owed" value={money(account.balance)} hint={account.open.length ? `${account.open.length} open invoice${account.open.length === 1 ? '' : 's'}` : 'Nothing owed'} tone={account.state === 'overdue' ? 'red' : account.balance > 0 ? 'slate' : 'green'} />
           <Tile label={account.overdueAmount > 0 ? 'Past due' : 'Next payment'} value={account.balance > 0 ? money(account.overdueAmount > 0 ? account.dueNow : account.nextAmount) : '—'} hint={account.nextDueAt ? (account.overdueAmount > 0 ? `since ${dayLabel(account.nextDueAt)}` : `due ${dayLabel(account.nextDueAt)}`) : 'No payment scheduled'} tone={account.state === 'overdue' ? 'red' : account.state === 'due' ? 'amber' : 'slate'} />
-          <Tile label="Store credit" value={money(customer.storeCredit)} hint="From returns. Spend on a sale or an invoice" tone={customer.storeCredit > 0 ? 'green' : 'slate'} />
+          <Tile label="Store credit" value={money(customer.storeCredit)} hint="Spend on a sale or an invoice" tone={customer.storeCredit > 0 ? 'green' : 'slate'} />
           <Tile label="Paid on account" value={money(paidOnAccount)} hint={`${payments.length} payment${payments.length === 1 ? '' : 's'} · ${customer.visits} visit${customer.visits === 1 ? '' : 's'}`} tone="slate" />
         </div>
 
         <div className="flex flex-wrap gap-2 mt-4">
           <button className="btn-success h-11 px-5" disabled={!account.open.length} onClick={() => onPay()}><HandCoins size={16} /> Receive payment</button>
           <button className="btn-primary h-11 px-5" onClick={onInvoice}><FilePlus2 size={16} /> New invoice (phone or tablet on payments)</button>
+          <button className="btn-secondary h-11 px-5" onClick={onCredit} title="For a return without a sale in this system. A manager approves with their PIN."><Wallet size={16} /> Add store credit</button>
         </div>
       </Card>
 

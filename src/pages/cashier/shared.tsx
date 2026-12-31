@@ -111,19 +111,22 @@ export function PinDots({ length, max = 4, variant = 'light' }: { length: number
 }
 
 // ─── Manager PIN approval (promise based, like confirm()) ────────────────────
-interface PinReq { open: boolean; need?: Permission; title: string; message?: string; resolve?: (u: User | undefined) => void }
+interface PinReq { open: boolean; need?: Permission; managerOnly?: boolean; title: string; message?: string; resolve?: (u: User | undefined) => void }
 const usePinStore = create<PinReq & { ask: (o: Omit<PinReq, 'open' | 'resolve'>) => Promise<User | undefined>; close: (u: User | undefined) => void }>((set, get) => ({
   open: false,
   title: '',
   ask: (o) => new Promise<User | undefined>((resolve) => {
     get().resolve?.(undefined)
-    set({ ...o, open: true, resolve })
+    set({ need: undefined, managerOnly: false, message: undefined, ...o, open: true, resolve })
   }),
   close: (u) => { get().resolve?.(u); set({ open: false, resolve: undefined }) },
 }))
 
 /** Ask for a manager PIN that carries the given permission. Resolves with the approving user, or undefined if cancelled. */
 export const requestManagerPin = (need: Permission, title = 'Manager approval required', message?: string) => usePinStore.getState().ask({ need, title, message })
+
+/** Ask for the PIN of a manager or the owner. An employee's PIN is refused whatever permissions it has. */
+export const requestManagerOnlyPin = (title: string, message?: string) => usePinStore.getState().ask({ managerOnly: true, title, message })
 
 export function ManagerPinHost() {
   const s = usePinStore()
@@ -139,9 +142,9 @@ export function ManagerPinHost() {
   }, [s.open])
 
   const submit = (p: string) => {
-    const u = verifyPin(p, s.need)
+    const u = verifyPin(p, s.need, s.managerOnly)
     if (!u) {
-      setError(s.need ? `PIN not recognised or lacks "${s.need.replace(/_/g, ' ')}" permission` : 'PIN not recognised')
+      setError(s.managerOnly ? 'Only a manager or the owner can approve this' : s.need ? `PIN not recognised or lacks "${s.need.replace(/_/g, ' ')}" permission` : 'PIN not recognised')
       shake(boxRef.current)
       setPin('')
       return
@@ -169,7 +172,7 @@ export function ManagerPinHost() {
   return (
     <Modal open={s.open} onClose={() => s.close(undefined)} size="sm" title={s.title} subtitle={s.message ?? 'Enter a manager PIN to continue'}>
       <div ref={boxRef} className="pb-3">
-        <div className="flex items-center justify-center gap-2 text-brand-600 mb-4"><ShieldCheck size={20} /><span className="text-xs font-semibold uppercase tracking-wide">{s.need ? s.need.replace(/_/g, ' ') : 'approval'}</span></div>
+        <div className="flex items-center justify-center gap-2 text-brand-600 mb-4"><ShieldCheck size={20} /><span className="text-xs font-semibold uppercase tracking-wide">{s.managerOnly ? 'Manager only' : s.need ? s.need.replace(/_/g, ' ') : 'approval'}</span></div>
         <PinDots length={pin.length} />
         <div className={cx('text-center text-xs mt-3 h-4', error ? 'text-red-600' : 'text-slate-400')}>{error || 'Auto-submits at 4 digits'}</div>
         <Keypad className="mt-3 max-w-[260px] mx-auto" onKey={(k) => setPin((p) => (p.length < 6 ? p + k : p))} onBackspace={() => setPin((p) => p.slice(0, -1))} onClear={() => setPin('')} />

@@ -35,7 +35,8 @@ interface SessionState {
   /** Lock the screen. The shift stays open and only its owner can come back in. */
   lockCashier: () => void
   logoutCashier: () => void
-  verifyPin: (pin: string, need?: Permission) => User | undefined
+  /** `managerOnly`: the PIN must belong to a manager or the owner, whatever permissions an employee has. */
+  verifyPin: (pin: string, need?: Permission, managerOnly?: boolean) => User | undefined
 }
 
 function loadSession(): Partial<SessionState> {
@@ -139,9 +140,10 @@ export const useSession = create<SessionState>((set, get) => ({
     set({ cashierUserId: undefined })
     save(get())
   },
-  verifyPin: (pin, need) => {
+  verifyPin: (pin, need, managerOnly) => {
     const u = useDB.getState().db.users.find((x) => x.pin === pin && x.active)
     if (!u) return undefined
+    if (managerOnly && u.role !== 'admin' && u.role !== 'manager') return undefined
     if (need && u.role !== 'admin' && !u.permissions.includes(need)) return undefined
     return u
   },

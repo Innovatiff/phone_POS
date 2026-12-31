@@ -125,6 +125,39 @@ ${isLast && inv.status === 'open' && due.next ? `<h2>Next payment</h2><div class
 <div class="foot">Thank you for your payment. ${esc(db.settings.storeName)}</div>`
 }
 
+// ─── Store credit slip ──────────────────────────────────────────────────────
+export interface CreditSlip { customerId: string; amount: number; before: number; after: number; reason: string; userId: string; approvedBy?: string; createdAt: string }
+
+/** Store credit added by hand, as recorded in the activity log. */
+export function manualCredits(db: Database, shiftId?: string): (CreditSlip & { id: string })[] {
+  const out: (CreditSlip & { id: string })[] = []
+  for (const a of db.activity) {
+    if (a.action !== 'customer.credit' || !a.entityId || !a.meta) continue
+    const m = a.meta as { amount?: number; before?: number; after?: number; reason?: string; approvedBy?: string; shiftId?: string }
+    if (typeof m.amount !== 'number' || (shiftId && m.shiftId !== shiftId)) continue
+    out.push({ id: a.id, customerId: a.entityId, amount: m.amount, before: m.before ?? 0, after: m.after ?? 0, reason: m.reason ?? '', userId: a.userId, approvedBy: m.approvedBy, createdAt: a.createdAt })
+  }
+  return out
+}
+
+export function creditSlipHTML(db: Database, slip: CreditSlip): string {
+  const c = db.customers.find((x) => x.id === slip.customerId)
+  const by = db.users.find((u) => u.id === slip.userId)
+  const approver = slip.approvedBy ? db.users.find((u) => u.id === slip.approvedBy) : undefined
+  return `
+${storeHead(db, 'STORE CREDIT', `<div class="muted small">${fmtDateTime(slip.createdAt)}</div>`)}
+<div class="grid">${customerBlock(c, 'Credit for')}
+<div class="box"><h2 style="margin-top:0">Reason</h2><div>${esc(slip.reason)}</div></div></div>
+<div class="kpis">
+<div><div class="l">${slip.amount >= 0 ? 'Credit added' : 'Credit removed'}</div><div class="v">${money(Math.abs(slip.amount))}</div></div>
+<div><div class="l">Credit before</div><div class="v">${money(slip.before)}</div></div>
+<div><div class="l">Store credit now</div><div class="v">${money(slip.after)}</div></div>
+</div>
+<div class="box" style="margin-top:12px">Store credit is spent in the store on any purchase or on an account payment. It is not paid out as money.</div>
+<div class="sign"><div>${esc(by?.name ?? '')}${approver && approver.id !== by?.id ? ` · approved by ${esc(approver.name)}` : ''}</div><div>Customer signature</div></div>
+<div class="foot">${esc(db.settings.storeName)}</div>`
+}
+
 // ─── Account statement ──────────────────────────────────────────────────────
 export function statementHTML(db: Database, customer: Customer): string {
   const invs = db.invoices.filter((i) => i.customerId === customer.id && i.status !== 'void').sort((a, b) => a.createdAt.localeCompare(b.createdAt))
@@ -201,6 +234,8 @@ export function shiftReportHTML(db: Database, shift: Shift): string {
   const expected = closed ? shift.expectedCash ?? f.expectedCash : f.expectedCash
   const diff = closed ? shift.difference ?? round2(counted - expected) : 0
   const cname = (id?: string) => db.customers.find((c) => c.id === id)?.name ?? 'Walk-in'
+  const credits = manualCredits(db, shift.id)
+  const uname = (id?: string) => db.users.find((u) => u.id === id)?.name ?? ''
   const line = (l: string, v: string, b = false) => `<tr${b ? ' class="b"' : ''}><td>${l}</td><td class="r">${v}</td></tr>`
   return `
 ${storeHead(db, closed ? 'END OF DAY REPORT' : 'SHIFT REPORT (X)', `<div class="b" style="font-size:14px">${esc(reg?.name ?? shift.registerId)}</div><div class="muted small">Printed ${fmtDateTime(new Date().toISOString())}</div>`)}
@@ -236,6 +271,9 @@ ${shift.cashMovements.map((m) => `<tr><td>${fmtTime(m.createdAt)}</td><td>${m.ty
 ${acctPays.length ? `<h2>Account payments received</h2><table><thead><tr><th>Time</th><th>Receipt</th><th>Customer</th><th>Invoice</th><th>Method</th><th class="r">Amount</th></tr></thead><tbody>
 ${acctPays.map(({ i, p }) => `<tr><td>${fmtTime(p.createdAt)}</td><td class="mono">${esc(p.number)}</td><td>${esc(cname(i.customerId))}</td><td class="mono">${esc(i.number)}</td><td>${esc(PAYMENT_LABELS[p.method] ?? p.method)}${p.kind === 'down' ? ' (down)' : ''}</td><td class="r">${money(p.amount)}</td></tr>`).join('')}
 </tbody></table>` : ''}
+${credits.length ? `<h2>Store credit added by hand</h2><table><thead><tr><th>Time</th><th>Customer</th><th>Reason</th><th>Approved by</th><th class="r">Amount</th></tr></thead><tbody>
+${credits.map((x) => `<tr><td>${fmtTime(x.createdAt)}</td><td>${esc(cname(x.customerId))}</td><td>${esc(x.reason)}</td><td>${esc(uname(x.approvedBy) || uname(x.userId))}</td><td class="r">${x.amount < 0 ? '-' : ''}${money(Math.abs(x.amount))}</td></tr>`).join('')}
+<tr class="b"><td colspan="4">Total</td><td class="r">${money(round2(credits.reduce((a, x) => a + x.amount, 0)))}</td></tr></tbody></table>` : ''}
 ${items.size ? `<h2>Items sold</h2><table><thead><tr><th>Item</th><th class="c">Qty</th><th class="r">Amount</th></tr></thead><tbody>
 ${[...items.values()].sort((a, b) => b.total - a.total).map((x) => `<tr><td>${esc(x.name)}</td><td class="c">${x.qty}</td><td class="r">${money(x.total)}</td></tr>`).join('')}
 </tbody></table>` : ''}

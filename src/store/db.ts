@@ -160,7 +160,8 @@ interface DBState {
   // customers
   upsertCustomer: (c: Partial<Customer> & { id?: ID }, userId: ID) => Customer
   deleteCustomer: (id: ID, userId: ID) => void
-  adjustStoreCredit: (customerId: ID, amount: number, reason: string, userId: ID) => void
+  /** Add (or, with a negative amount, remove) store credit by hand. Always written to the activity log. */
+  adjustStoreCredit: (customerId: ID, amount: number, reason: string, userId: ID, by?: { approvedBy?: ID; registerId?: ID; shiftId?: ID }) => { ok: boolean; message?: string; balance?: number }
   // staff
   upsertUser: (u: Partial<User> & { id?: ID }, actorId: ID) => User
   deleteUser: (id: ID, actorId: ID) => void
@@ -441,12 +442,27 @@ export const useDB = create<DBState>((set, get) => {
       db.customers = db.customers.filter((x) => x.id !== id)
       pushLog(db, { userId, action: 'customer.deleted', entity: 'customer', entityId: id, description: `Deleted customer ${c.name}`, severity: 'warning' })
     }),
-    adjustStoreCredit: (customerId, amount, reason, userId) => mutate((db) => {
-      const c = db.customers.find((x) => x.id === customerId)
-      if (!c) return
-      c.storeCredit = round2(c.storeCredit + amount)
-      pushLog(db, { userId, action: 'customer.credit', entity: 'customer', entityId: customerId, description: `${amount >= 0 ? 'Added' : 'Removed'} ${Math.abs(amount).toFixed(2)} store credit for ${c.name} – ${reason}`, severity: 'info' })
-    }),
+    adjustStoreCredit: (customerId, amount, reason, userId, by) => {
+      let res: { ok: boolean; message?: string; balance?: number } = { ok: false, message: 'Customer not found' }
+      mutate((db) => {
+        const c = db.customers.find((x) => x.id === customerId)
+        if (!c) return
+        const value = round2(amount)
+        if (!Number.isFinite(value) || Math.abs(value) < 0.005) { res = { ok: false, message: 'Enter an amount greater than zero' }; return }
+        if (!reason.trim()) { res = { ok: false, message: 'A reason is required' }; return }
+        if (c.storeCredit + value < -0.005) { res = { ok: false, message: 'Store credit cannot go below zero' }; return }
+        const before = c.storeCredit
+        c.storeCredit = round2(Math.max(0, c.storeCredit + value))
+        const approver = by?.approvedBy && by.approvedBy !== userId ? findUserName(db, by.approvedBy) : undefined
+        pushLog(db, {
+          userId, action: 'customer.credit', entity: 'customer', entityId: customerId, registerId: by?.registerId, severity: 'warning',
+          description: `${value >= 0 ? 'Added' : 'Removed'} ${Math.abs(value).toFixed(2)} store credit by hand for ${c.name}: ${reason.trim()}${approver ? ` (approved by ${approver})` : ''}`,
+          meta: { amount: value, before, after: c.storeCredit, reason: reason.trim(), approvedBy: by?.approvedBy, shiftId: by?.shiftId, customerName: c.name },
+        })
+        res = { ok: true, balance: c.storeCredit }
+      })
+      return res
+    },
 
     // ── Staff ────────────────────────────────────────────────────────────
     upsertUser: (u, actorId) => {

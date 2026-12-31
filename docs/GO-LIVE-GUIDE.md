@@ -98,6 +98,8 @@ The live site also asks to *Connect this device* with the store account the firs
 6. **Phones already being paid off** that are not in the Lightspeed balance column: Admin → Invoices & Accounts → *New invoice*, pick the customer and the device, enter what they have already paid as the down payment and the amount of each bi-weekly payment.
 7. Settings → Receipt: header and footer text. Settings → Invoices: the terms printed at the bottom of every invoice.
 
+**Returns of things sold before the switch.** A refund needs the original sale, and Lightspeed's sales are not brought over. For those returns the employee opens the customer under *Customers & Invoices* and presses **Add store credit**: amount, reason, then a manager or the owner types their own PIN (an employee's PIN is refused, whatever permissions it has). It is written to the activity log with both names, can print a slip for the customer, and is listed on the end of day report under *Store credit added by hand*. A wrong amount is corrected in Admin → Customers → the customer → *Deduct*.
+
 What is not brought over: past sales and reports. They stay in Lightspeed; export its sales reports before the subscription ends.
 
 ## 6. Connect every device (2 min each)
@@ -134,6 +136,7 @@ A device that is lost or stolen: Firebase → Authentication → Users → reset
 
 | Symptom | Fix |
 | --- | --- |
+| Deploy fails with "Secrets scanning found secrets in build" | The variables were saved with *Contains secret values* ticked. `netlify.toml` already tells the scan to skip the seven `VITE_` settings; if it still fails, edit each variable in Netlify and untick *Contains secret values* (they are public settings, not passwords), or delete `VITE_STORE_ID` (it is optional and defaults to `main`), then deploy again. |
 | Site still shows demo data and demo logins | The `VITE_FIREBASE_*` variables are missing or the site was not rebuilt after adding them: Netlify → Deploys → Clear cache and deploy site. |
 | "Cloud read refused" / "Cloud write refused" | Rules not published (step 2), the store account email in the rules does not match the one the device signed in with, or the device is not signed in. Check Firestore → Rules. |
 | "Email/password sign-in is not enabled" | Step 1.4 was skipped. |

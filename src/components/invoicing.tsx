@@ -6,7 +6,7 @@ import type { Customer, Invoice, InvoicePayment, PaymentMethod, PlanFrequency, P
 import { useDB } from '@/store/db'
 import { Badge, Drawer, Field, Input, Modal, Segmented, Select, Textarea, Toggle, toast } from '@/components/ui'
 import { FREQUENCY_EVERY, FREQUENCY_LABELS, accountSummary, addPeriods, customerPlace, invoiceDue, invoiceState, invoiceTotals, isoDay, schedule } from '@/lib/invoices'
-import { invoiceHTML, openPrint, paymentReceiptHTML, statementHTML } from '@/lib/print'
+import { creditSlipHTML, invoiceHTML, openPrint, paymentReceiptHTML, statementHTML, type CreditSlip } from '@/lib/print'
 import { PAYMENT_LABELS } from '@/lib/pos'
 import { cx, fmtDate, fmtDateTime, money, round2 } from '@/lib/utils'
 
@@ -28,6 +28,9 @@ export function printPayment(invoiceId: string, paymentId: string) {
   const inv = db.invoices.find((i) => i.id === invoiceId)
   const pay = inv?.payments.find((p) => p.id === paymentId)
   if (inv && pay && !openPrint(`Receipt ${pay.number}`, paymentReceiptHTML(db, inv, pay))) toast.error(BLOCKED)
+}
+export function printCreditSlip(slip: CreditSlip) {
+  if (!openPrint('Store credit', creditSlipHTML(useDB.getState().db, slip))) toast.error(BLOCKED)
 }
 export function printStatement(customerId: string) {
   const db = useDB.getState().db

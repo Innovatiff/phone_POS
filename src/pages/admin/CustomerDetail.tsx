@@ -75,7 +75,8 @@ export default function CustomerDetail() {
     if (!creditReason.trim()) { toast.error('A reason is required'); return }
     const signed = creditModal === 'deduct' ? -amt : amt
     if (customer.storeCredit + signed < 0) { toast.error('Store credit cannot go negative'); return }
-    adjustStoreCredit(customer.id, signed, creditReason.trim(), admin.id)
+    const res = adjustStoreCredit(customer.id, signed, creditReason.trim(), admin.id)
+    if (!res.ok) { toast.error(res.message ?? 'Store credit was not changed'); return }
     toast.success(`Store credit ${signed > 0 ? 'added' : 'deducted'}: ${money(amt)}`)
     setCreditModal(null); setCreditAmount(''); setCreditReason('')
   }
